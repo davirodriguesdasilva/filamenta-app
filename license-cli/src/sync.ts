@@ -7,6 +7,7 @@
  *  - falha segura: tudo é consultado ANTES de gravar; se qualquer consulta falhar, nenhum
  *    arquivo é alterado;
  *  - silenciosa: o relatório só tem contagens. E-mails, tokens e chaves nunca são impressos;
+ *  - sem e-mails publicados: o arquivo e o token levam só o hash do e-mail do pagador;
  *  - assinatura cancelada ou pausada simplesmente deixa de ser renovada: a licença vence
  *    sozinha no fim do período pago;
  *  - licença revogada pelo dono (`revoke`) não é reemitida automaticamente.
@@ -18,7 +19,6 @@ import {
   LICENSE_VERSION,
   licenseFileHash,
   loadPrivateKey,
-  normalizeEmail,
   signLicense,
   verifyLicense,
   type LicensePayload,
@@ -72,7 +72,8 @@ const DAY_MS = 86_400_000;
 const PLAN_RANK: Record<LicensePlan, number> = { pro: 1, farm: 2 };
 
 interface Wanted {
-  email: string;
+  /** Hash do e-mail do pagador: nome do arquivo e campo `emailHash` do token. */
+  hash: string;
   plan: LicensePlan;
   expiresAt: string;
 }
@@ -95,7 +96,7 @@ function better(a: Wanted, b: Wanted): Wanted {
  * quando foi emitida à mão (cortesia) e cobre pelo menos o que a assinatura daria.
  */
 function satisfies(current: LicensePayload, wanted: Wanted, providerName: string): boolean {
-  if (current.email !== wanted.email) return false;
+  if (current.emailHash !== wanted.hash) return false;
   // Datas comparadas como instantes: "2027-01-05" e "2027-01-05T00:00:00.000Z" são a mesma.
   const currentExpiry = Date.parse(current.expiresAt);
   const wantedExpiry = Date.parse(wanted.expiresAt);
@@ -152,24 +153,23 @@ export async function runSync(deps: SyncDeps): Promise<SyncReport> {
   }
   report.activeSubscriptions = active.length;
 
-  // 2. Um resultado por pagador.
-  const wantedByEmail = new Map<string, Wanted>();
+  // 2. Um resultado por pagador. Daqui em diante o e-mail só existe como hash.
+  const wantedByHash = new Map<string, Wanted>();
   for (const { subscription, plan } of active) {
-    const email = normalizeEmail(subscription.payerEmail);
-    const candidate: Wanted = { email, plan, expiresAt: expiryFor(subscription.nextPaymentAt, deps.extraDays) };
-    const previous = wantedByEmail.get(email);
-    wantedByEmail.set(email, previous ? better(previous, candidate) : candidate);
+    const hash = licenseFileHash(subscription.payerEmail, deps.publicSalt);
+    const candidate: Wanted = { hash, plan, expiresAt: expiryFor(subscription.nextPaymentAt, deps.extraDays) };
+    const previous = wantedByHash.get(hash);
+    wantedByHash.set(hash, previous ? better(previous, candidate) : candidate);
   }
 
   // 3. Decide o que gravar. Ordem estável (pelo nome do arquivo) para commits previsíveis.
   const revoked = new Set(deps.store.readRevoked());
   const issuedAt = deps.now().toISOString();
   const pending: Array<{ hash: string; token: string }> = [];
-  const entries = [...wantedByEmail.values()]
-    .map((wanted) => ({ wanted, hash: licenseFileHash(wanted.email, deps.publicSalt) }))
-    .sort((a, b) => a.hash.localeCompare(b.hash));
+  const entries = [...wantedByHash.values()].sort((a, b) => a.hash.localeCompare(b.hash));
 
-  for (const { wanted, hash } of entries) {
+  for (const wanted of entries) {
+    const { hash } = wanted;
     const file = deps.store.read(hash);
     const verified = file ? verifyLicense(file.token, publicKey) : null;
     const current = verified?.ok ? verified.payload : null;
@@ -185,7 +185,7 @@ export async function runSync(deps: SyncDeps): Promise<SyncReport> {
     const payload: LicensePayload = {
       v: LICENSE_VERSION,
       licenseId: deps.newLicenseId(),
-      email: wanted.email,
+      emailHash: hash,
       plan: wanted.plan,
       issuedAt,
       expiresAt: wanted.expiresAt,

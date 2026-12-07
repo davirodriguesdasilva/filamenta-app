@@ -8,6 +8,11 @@
  *
  * A assinatura cobre exatamente os bytes do primeiro segmento. Este módulo usa o `crypto` do
  * Node: é importado pelo processo principal do app e pelo license-cli, nunca pelo renderer.
+ *
+ * Os arquivos de licença ficam num repositório público, e o payload é só base64: qualquer um
+ * consegue lê-lo. Por isso o token leva o HASH do e-mail (o mesmo que dá nome ao arquivo),
+ * nunca o e-mail. A especificação previa o campo `email`; o hash mantém a mesma regra de
+ * aceite (seção 12.2) sem publicar a lista de clientes.
  */
 import {
   createHash,
@@ -26,8 +31,8 @@ export type LicensePlan = 'pro' | 'farm';
 export interface LicensePayload {
   v: number;
   licenseId: string;
-  /** E-mail do pagador, em minúsculas. */
-  email: string;
+  /** Hash do e-mail do pagador (`licenseFileHash`): 64 caracteres hexadecimais. */
+  emailHash: string;
   plan: LicensePlan;
   /** ISO 8601 (UTC). */
   issuedAt: string;
@@ -80,6 +85,8 @@ export function loadPrivateKey(base64Der: string): KeyObject {
   });
 }
 
+const EMAIL_HASH = /^[0-9a-f]{64}$/;
+
 function isIsoDate(value: unknown): value is string {
   return typeof value === 'string' && !Number.isNaN(new Date(value).getTime());
 }
@@ -91,9 +98,8 @@ export function isValidPayload(value: unknown): value is LicensePayload {
     typeof p['v'] === 'number' &&
     typeof p['licenseId'] === 'string' &&
     p['licenseId'].length > 0 &&
-    typeof p['email'] === 'string' &&
-    p['email'].includes('@') &&
-    p['email'] === normalizeEmail(p['email']) &&
+    typeof p['emailHash'] === 'string' &&
+    EMAIL_HASH.test(p['emailHash']) &&
     (p['plan'] === 'pro' || p['plan'] === 'farm') &&
     isIsoDate(p['issuedAt']) &&
     isIsoDate(p['expiresAt']) &&
@@ -103,10 +109,11 @@ export function isValidPayload(value: unknown): value is LicensePayload {
 
 /** Assina um payload e devolve o token. */
 export function signLicense(payload: LicensePayload, privateKey: KeyObject | string): string {
+  // Só os campos conhecidos entram no token: nada além do que está aqui fica público.
   const normalized: LicensePayload = {
     v: payload.v,
     licenseId: payload.licenseId,
-    email: normalizeEmail(payload.email),
+    emailHash: payload.emailHash,
     plan: payload.plan,
     issuedAt: payload.issuedAt,
     expiresAt: payload.expiresAt,
@@ -172,7 +179,10 @@ export function verifyLicense(token: string, publicKey: KeyObject | string): Ver
   return { ok: true, payload };
 }
 
-/** Nome do arquivo publicado: sha256(email + ":" + SALT_PUBLICO), em hexadecimal. */
+/**
+ * Hash do e-mail: sha256(email + ":" + SALT_PUBLICO), em hexadecimal. É o nome do arquivo
+ * publicado e o campo `emailHash` do token.
+ */
 export function licenseFileHash(email: string, publicSalt: string): string {
   return createHash('sha256')
     .update(`${normalizeEmail(email)}:${publicSalt}`, 'utf8')
@@ -209,23 +219,32 @@ export type AcceptFailure = VerifyFailure | 'EMAIL_MISMATCH' | 'REVOKED';
 export type AcceptResult =
   { ok: true; payload: LicensePayload } | { ok: false; reason: AcceptFailure };
 
+/** Hashes (`licenseFileHash`) dos e-mails informados, sem vazios nem repetidos. */
+export function emailHashes(
+  emails: ReadonlyArray<string | null | undefined>,
+  publicSalt: string,
+): string[] {
+  const valid = emails.filter((e): e is string => typeof e === 'string' && e.trim() !== '');
+  return [...new Set(valid.map((email) => licenseFileHash(email, publicSalt)))];
+}
+
 /**
  * Regra de aceite do app (seção 12.2): assinatura válida, não revogada e e-mail igual ao da
- * conta Google ou ao "e-mail de pagamento" informado. A validade é avaliada à parte, porque
+ * conta Google ou ao "e-mail de pagamento" informado. Como o token só traz o hash do e-mail,
+ * a comparação é entre hashes (veja `emailHashes`). A validade é avaliada à parte, porque
  * uma licença vencida ainda conta para o período de tolerância.
  */
 export function acceptLicense(
   token: string,
   publicKey: KeyObject | string,
-  allowedEmails: ReadonlyArray<string | null | undefined>,
+  allowedEmailHashes: ReadonlyArray<string>,
   revokedIds: ReadonlyArray<string> = [],
 ): AcceptResult {
   const result = verifyLicense(token, publicKey);
   if (!result.ok) return result;
   if (revokedIds.includes(result.payload.licenseId)) return { ok: false, reason: 'REVOKED' };
-  const allowed = allowedEmails
-    .filter((e): e is string => typeof e === 'string' && e.trim() !== '')
-    .map(normalizeEmail);
-  if (!allowed.includes(result.payload.email)) return { ok: false, reason: 'EMAIL_MISMATCH' };
+  if (!allowedEmailHashes.includes(result.payload.emailHash)) {
+    return { ok: false, reason: 'EMAIL_MISMATCH' };
+  }
   return result;
 }

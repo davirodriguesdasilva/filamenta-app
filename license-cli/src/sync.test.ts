@@ -71,7 +71,7 @@ function manualLicense(email: string, plan: LicensePlan, expiresAt: string, extr
     {
       v: LICENSE_VERSION,
       licenseId: `manual-${email}`,
-      email,
+      emailHash: licenseFileHash(email, SALT),
       plan,
       issuedAt: '2026-11-01T00:00:00.000Z',
       expiresAt,
@@ -129,12 +129,25 @@ describe('sync com respostas simuladas do Mercado Pago', () => {
     expect(published('cliente@example.com')).toEqual({
       v: LICENSE_VERSION,
       licenseId: 'licenca-1',
-      email: 'cliente@example.com',
+      emailHash: licenseFileHash('cliente@example.com', SALT),
       plan: 'pro',
       issuedAt: NOW.toISOString(),
       expiresAt: '2027-01-05T15:59:52.581Z',
       source: 'mercadopago',
     });
+  });
+
+  it('o arquivo publicado não contém o e-mail do pagador, nem dentro do token', async () => {
+    mp.subscriptions = [{ id: 'sub-1', planId: PRO_MONTHLY, status: 'authorized', detailEmail: 'cliente@example.com' }];
+
+    await runSync(deps());
+
+    const file = store.files.get(licenseFileHash('cliente@example.com', SALT))!;
+    const body = Buffer.from(file.token.split('.')[0]!, 'base64url').toString('utf8');
+    for (const text of [JSON.stringify(file), body]) {
+      expect(text).not.toContain('@');
+      expect(text).not.toContain('cliente');
+    }
   });
 
   it('é idempotente: a segunda execução não grava nada', async () => {
@@ -352,7 +365,7 @@ describe('sync com respostas simuladas do Mercado Pago', () => {
         {
           v: LICENSE_VERSION,
           licenseId: 'de-outra-chave',
-          email: 'b@example.com',
+          emailHash: licenseFileHash('b@example.com', SALT),
           plan: 'farm',
           issuedAt: NOW.toISOString(),
           expiresAt: '2030-01-01T00:00:00.000Z',
@@ -378,7 +391,7 @@ describe('sync com respostas simuladas do Mercado Pago', () => {
       {
         v: LICENSE_VERSION,
         licenseId: 'trocada',
-        email: 'outro@example.com',
+        emailHash: licenseFileHash('outro@example.com', SALT),
         plan: 'farm',
         issuedAt: NOW.toISOString(),
         expiresAt: '2030-01-01T00:00:00.000Z',
@@ -392,7 +405,7 @@ describe('sync com respostas simuladas do Mercado Pago', () => {
     const report = await runSync(deps());
 
     expect(report.renewed).toBe(1);
-    expect(published('a@example.com')?.email).toBe('a@example.com');
+    expect(published('a@example.com')?.emailHash).toBe(licenseFileHash('a@example.com', SALT));
   });
 
   it('conta as assinaturas ativas sem e-mail ou sem data, sem emitir licença para elas', async () => {

@@ -23,9 +23,9 @@ Não existe servidor. Cada licença é um token assinado com Ed25519:
 token = base64url(payload JSON) + "." + base64url(assinatura)
 ```
 
-O payload leva o e-mail do pagador, o plano (`pro` ou `farm`), a validade e um identificador. O app traz embutida a chave **pública** e confere a assinatura sozinho.
+O arquivo de cada cliente se chama `sha256(e-mail + ":" + sal público).json`. O payload leva esse mesmo hash, o plano (`pro` ou `farm`), a validade e um identificador. O app traz embutida a chave **pública**, calcula o hash do e-mail da conta Google (e do e-mail de pagamento, se informado) e confere tudo sozinho.
 
-O arquivo de cada cliente se chama `sha256(e-mail + ":" + sal público).json`. Assim a pasta publicada não mostra e-mails. O hash dificulta, mas não impede, que alguém teste se um e-mail específico é cliente; isso é um limite assumido do projeto.
+**Nenhum e-mail fica público.** O payload é só base64, e qualquer pessoa pode ler os arquivos deste repositório; por isso nem o nome do arquivo nem o token levam o e-mail. O hash dificulta, mas não impede, que alguém teste se um e-mail específico é cliente; isso é um limite assumido do projeto.
 
 A chave **privada** nunca entra em repositório nenhum. Ela existe em dois lugares: nos _Secrets_ deste repositório (`LICENSE_PRIVATE_KEY`) e no cofre de senhas do dono.
 
@@ -150,8 +150,8 @@ node dist/cli.js publish --email cliente@example.com --plan pro --days 30 --sour
 # Só emitir o token, sem publicar
 node dist/cli.js issue --email cliente@example.com --plan farm --days 365
 
-# Conferir um token
-node dist/cli.js verify <token>
+# Conferir um token (com --email, confere também se ele é desse cliente)
+node dist/cli.js verify <token> --email cliente@example.com
 
 # Estorno ou contestação: revogar pelo identificador (aparece no verify)
 node dist/cli.js revoke --license-id <id>

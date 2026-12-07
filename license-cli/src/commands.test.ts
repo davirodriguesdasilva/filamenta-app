@@ -107,7 +107,7 @@ describe('keygen', () => {
       {
         v: 1,
         licenseId: 'x',
-        email: 'a@example.com',
+        emailHash: licenseFileHash('a@example.com', SALT),
         plan: 'pro',
         issuedAt: NOW.toISOString(),
         expiresAt: NOW.toISOString(),
@@ -146,7 +146,7 @@ describe('issue', () => {
     expect(lines).toEqual([token]);
     const result = verifyLicense(token, keys.publicKey);
     expect(result.ok && result.payload).toMatchObject({
-      email: 'cliente@example.com',
+      emailHash: licenseFileHash('cliente@example.com', SALT),
       plan: 'farm',
       issuedAt: NOW.toISOString(),
       expiresAt: '2027-01-06T12:00:00.000Z',
@@ -172,6 +172,19 @@ describe('issue', () => {
     expect(() => issue(context(), { ...base, days: true })).toThrow('--days');
   });
 
+  it('o token não leva o e-mail, só o hash (os arquivos de licença são públicos)', () => {
+    const token = issue(context(), { email: 'cliente@example.com', plan: 'pro', days: '30' });
+    const body = Buffer.from(token.split('.')[0]!, 'base64url').toString('utf8');
+    expect(body).not.toContain('@');
+    expect(body).not.toContain('cliente');
+  });
+
+  it('exige o sal público, que entra no hash do e-mail', () => {
+    expect(() => issue(context({ publicSalt: ' ' }), { email: 'a@example.com', plan: 'pro', days: '1' })).toThrow(
+      'Sal público',
+    );
+  });
+
   it('exige a chave privada no ambiente', () => {
     expect(() => issue(context({ env: {} }), { email: 'a@example.com', plan: 'pro', days: '30' })).toThrow(
       'LICENSE_PRIVATE_KEY',
@@ -193,12 +206,14 @@ describe('publish', () => {
     expect(output()).not.toContain('cliente@example.com');
   });
 
-  it('publica um token já emitido', () => {
+  it('publica um token já emitido no arquivo do e-mail dele', () => {
     const token = issue(context(), { email: 'b@example.com', plan: 'farm', days: '10' });
+    lines = [];
     const hash = publish(context({ env: {} }), { token: ` ${token} ` });
 
     expect(hash).toBe(licenseFileHash('b@example.com', SALT));
     expect(store.read(hash)).toEqual({ v: 1, token });
+    expect(output()).toContain(`hash ${hash.slice(0, 12)}`);
   });
 
   it('recusa token inválido ou assinado por outra chave', () => {
@@ -221,16 +236,34 @@ describe('publish', () => {
 });
 
 describe('verify', () => {
-  it('confirma um token válido, mostrando o e-mail mascarado', () => {
+  it('confirma um token válido, mostrando só o início do hash do e-mail', () => {
     const token = issue(context(), { email: 'cliente@example.com', plan: 'pro', days: '30' });
     lines = [];
 
     expect(verify(context(), token)).toBe(true);
 
     expect(lines[0]).toBe('VÁLIDA');
-    expect(output()).toContain('c***@example.com');
-    expect(output()).not.toContain('cliente@example.com');
+    expect(output()).toContain(`hash ${licenseFileHash('cliente@example.com', SALT).slice(0, 12)}`);
+    expect(output()).toContain('--email');
     expect(output()).toContain('plano:    pro');
+  });
+
+  it('com --email, confere se o token é desse e-mail, sem mostrá-lo inteiro', () => {
+    const token = issue(context(), { email: 'cliente@example.com', plan: 'pro', days: '30' });
+
+    lines = [];
+    expect(verify(context(), token, { email: ' Cliente@Example.com ' })).toBe(true);
+    expect(lines[0]).toBe('VÁLIDA');
+    expect(output()).toContain('c***@example.com confere');
+    expect(output()).not.toContain('cliente@example.com');
+
+    lines = [];
+    expect(verify(context(), token, { email: 'outra@example.com' })).toBe(false);
+    expect(lines[0]).toBe('DE OUTRO E-MAIL (assinatura confere)');
+    expect(output()).toContain('o***@example.com NÃO confere');
+
+    expect(() => verify(context(), token, { email: true })).toThrow('--email');
+    expect(() => verify(context(), token, { email: 'sem-arroba' })).toThrow('E-mail inválido');
   });
 
   it('aponta token vencido, revogado ou inválido', () => {

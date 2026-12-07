@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <title>Política de privacidade · Filamenta</title>
+    <meta
+      name="description"
+      content="Como o Filamenta trata os seus dados: o que fica no seu computador, o que vai para o seu Google Drive e como a assinatura é liberada sem publicar o seu e-mail."
+    />
+    <link rel="icon" href="assets/icone.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="assets/site.css" />
+  </head>
+  <body>
+    <a class="skip" href="#conteudo">Ir para o conteúdo</a>
+
+    <header class="top">
+      <div class="wrap">
+        <a class="brand" href="./"><img src="assets/icone.svg" alt="" width="32" height="32" />Filamenta</a>
+        <nav class="nav" aria-label="Seções">
+          <a href="./#instalar">Como instalar</a>
+          <a href="./#planos">Planos</a>
+          <a href="calculadora.html">Calculadora grátis</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="conteudo">
+      <section>
+        <div class="wrap prose">
+          <h1>Política de privacidade</h1>
+          <p class="dim">Última atualização: 7 de dezembro de 2026.</p>
+
+          <p class="lead">
+            O Filamenta é um app para Windows que guarda os seus dados no seu próprio computador. Ele não tem servidor
+            e não envia para o desenvolvedor os seus produtos, custos, clientes ou pedidos. Esta página explica o que o
+            app e este site fazem com dados pessoais.
+          </p>
+
+          <h2 id="resumo">Resumo</h2>
+          <ul>
+            <li>Tudo o que você cadastra no app fica no seu computador.</li>
+            <li>
+              Entrar com a conta Google é opcional. Quando você entra, o app usa o seu nome e o seu e-mail para mostrar
+              quem está conectado e para achar a sua assinatura. Para o backup, usa uma pasta oculta, exclusiva do app,
+              no seu Google Drive.
+            </li>
+            <li>O app não lê nenhum outro arquivo do seu Drive.</li>
+            <li>A licença da assinatura é publicada sem o seu e-mail, só com um código calculado a partir dele.</li>
+            <li>Sem anúncios, sem ferramentas de análise ou rastreamento e sem venda de dados.</li>
+          </ul>
+
+          <h2 id="computador">1. Dados que ficam no seu computador</h2>
+          <p>O app guarda num banco de dados local, na pasta <code>%APPDATA%\Filamenta</code>:</p>
+          <ul>
+            <li>impressoras, filamentos, carretéis, produtos, custos, preços e configurações;</li>
+            <li>
+              pedidos e clientes que você lança ou importa das planilhas dos marketplaces, com o nome e o contato do
+              cliente quando eles são informados;
+            </li>
+            <li>miniaturas e fotos dos produtos;</li>
+            <li>registros técnicos de erro, que não incluem e-mails, senhas nem chaves de acesso.</li>
+          </ul>
+          <p>
+            Esses dados não são enviados para o desenvolvedor do Filamenta. Os dados dos seus clientes são de sua
+            responsabilidade: o app só os guarda no seu computador e, se você ligar o backup, no seu Google Drive.
+          </p>
+
+          <h2 id="google">2. Conta Google</h2>
+          <p>
+            A conta Google libera o período de teste, a assinatura e o backup. Ao entrar, o app pede ao Google somente
+            estas permissões:
+          </p>
+          <ul>
+            <li>
+              <strong>Informações básicas do perfil e e-mail</strong> (<code>openid</code>, <code>email</code> e
+              <code>profile</code>): o app usa o nome e o e-mail para mostrar quem está conectado e para identificar a
+              sua assinatura.
+            </li>
+            <li>
+              <strong>Pasta de dados do app no Google Drive</strong> (<code>drive.appdata</code>): uma pasta oculta, que
+              só o Filamenta enxerga, usada para o backup.
+            </li>
+          </ul>
+          <p>O app <strong>não</strong> tem acesso aos outros arquivos do seu Drive, ao Gmail, aos contatos nem à agenda.</p>
+          <p>
+            A autorização fica guardada no seu computador, protegida pela criptografia do Windows. Ao sair da conta no
+            app, ela é apagada do computador e o app pede ao Google que a revogue. Você também pode revogá-la a
+            qualquer momento em
+            <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.
+          </p>
+
+          <h2 id="drive">3. Backup no seu Google Drive</h2>
+          <p>
+            Nos planos pagos e no período de teste, você pode ligar o backup automático. O app envia para a pasta de
+            dados do app no <strong>seu</strong> Google Drive um pacote com a cópia do banco de dados e dos anexos, e
+            mantém ali os 7 backups mais recentes. Também guarda nessa pasta um arquivo pequeno com a data de início do
+            período de teste, para que reinstalar o app não reinicie o teste.
+          </p>
+          <p>
+            O desenvolvedor do Filamenta não tem acesso ao seu Drive nem aos seus backups. Para apagá-los, abra o Google
+            Drive no navegador, vá em <em>Configurações → Gerenciar apps</em>, escolha o Filamenta e use
+            <em>Excluir dados ocultos do app</em>.
+          </p>
+
+          <h2 id="assinatura">4. Assinatura e licença</h2>
+          <p>
+            O pagamento é feito no site do Mercado Pago, que segue a própria política de privacidade. O Filamenta não
+            vê nem guarda dados de cartão ou de pagamento.
+          </p>
+          <p>Para liberar o plano sem um servidor, a assinatura é conferida assim:</p>
+          <ol>
+            <li>
+              Uma rotina automática, que roda no GitHub, consulta no Mercado Pago as assinaturas ativas do Filamenta e
+              recebe o e-mail de quem pagou, o plano e a data da próxima cobrança.
+            </li>
+            <li>
+              O e-mail é transformado num código (um hash SHA-256, calculado junto com um valor fixo do Filamenta). O
+              e-mail em si não é gravado nem publicado.
+            </li>
+            <li>
+              Um arquivo de licença, assinado digitalmente, é publicado no GitHub Pages com esse código, o plano, a
+              validade e um identificador da licença.
+            </li>
+            <li>
+              O app calcula o mesmo código a partir do e-mail da sua conta Google (ou do e-mail de pagamento que você
+              informar) e baixa o arquivo correspondente para conferir a assinatura.
+            </li>
+          </ol>
+          <p>
+            Os arquivos de licença são públicos. Não dá para descobrir o seu e-mail a partir deles, mas quem já souber um
+            e-mail consegue testar se ele tem uma licença do Filamenta.
+          </p>
+
+          <h2 id="conexoes">5. Conexões que o app faz</h2>
+          <ul>
+            <li><strong>Google:</strong> login e backup, só depois que você entra com a conta.</li>
+            <li><strong>GitHub:</strong> busca da sua licença (GitHub Pages) e de atualizações do app.</li>
+            <li>
+              <strong>Mercado Pago:</strong> só no seu navegador, quando você escolhe assinar ou gerenciar a assinatura.
+            </li>
+          </ul>
+          <p>
+            Como em qualquer conexão pela internet, esses serviços recebem o endereço IP e dados técnicos do seu
+            computador, e os tratam conforme as próprias políticas de privacidade. O Filamenta não usa ferramentas de
+            análise, publicidade ou rastreamento, nem no app nem neste site.
+          </p>
+
+          <h2 id="site">6. Este site</h2>
+          <p>
+            Este site fica no GitHub Pages e não usa cookies. A página inicial consulta a API pública do GitHub para
+            encontrar a versão mais recente do instalador. O GitHub registra os acessos conforme a
+            <a href="https://docs.github.com/pt/site-policy/privacy-policies/github-general-privacy-statement"
+              >Declaração de Privacidade do GitHub</a
+            >.
+          </p>
+          <p>A calculadora faz todas as contas no seu navegador: nada do que você digita é enviado.</p>
+
+          <h2 id="dados-do-google">7. Uso dos dados recebidos do Google</h2>
+          <p>
+            O uso e a transferência, para qualquer outro app, de informações recebidas das APIs do Google seguem a
+            <a href="https://developers.google.com/terms/api-services-user-data-policy"
+              >Política de Dados do Usuário dos Serviços de API do Google</a
+            >, incluindo os requisitos de Uso Limitado. Esses dados servem só para identificar a sua conta e fazer o seu
+            backup: não são vendidos, não são usados para publicidade e não são lidos por pessoas.
+          </p>
+
+          <h2 id="retencao">8. Por quanto tempo os dados ficam guardados</h2>
+          <ul>
+            <li>
+              <strong>No seu computador:</strong> até você apagar. Desinstalar o app mantém os dados, para uma
+              reinstalação. Para apagar tudo, exclua a pasta <code>%APPDATA%\Filamenta</code> depois de desinstalar.
+            </li>
+            <li><strong>No seu Google Drive:</strong> os 7 backups mais recentes, até você apagar como explicado acima.</li>
+            <li>
+              <strong>Licença:</strong> o arquivo é renovado enquanto a assinatura estiver ativa e vence sozinho quando
+              ela termina. Ele pode ser removido a pedido. O histórico do repositório público guarda versões antigas,
+              sempre só com o código calculado a partir do e-mail.
+            </li>
+          </ul>
+
+          <h2 id="direitos">9. Seus direitos</h2>
+          <p>
+            Pela Lei Geral de Proteção de Dados (LGPD), você pode pedir, entre outros direitos, a confirmação de que seus
+            dados são tratados, acesso, correção, eliminação e informações sobre compartilhamento. Como quase tudo fica
+            no seu computador e no seu Drive, a maior parte está sob o seu controle direto. Para o que depende do
+            Filamenta, como a remoção do arquivo de licença, use o contato abaixo.
+          </p>
+
+          <h2 id="contato">10. Contato</h2>
+          <p>
+            O Filamenta é mantido pelo seu desenvolvedor, responsável pelo tratamento descrito nesta página. O e-mail
+            de contato para assuntos de privacidade será publicado aqui antes do lançamento do app.
+          </p>
+
+          <h2 id="mudancas">11. Mudanças nesta política</h2>
+          <p>Se esta política mudar, a data no início da página muda junto.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap">
+        <span>Filamenta · gestão para fazendas de impressão 3D</span>
+        <span><a href="./">Página inicial</a> · <a href="calculadora.html">Calculadora</a> · <a href="privacidade.html">Privacidade</a></span>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -47,7 +47,7 @@ async function main(argv: string[]): Promise<number> {
       issue(ctx, flags);
       return 0;
     case 'verify':
-      return verify(ctx, positional[0]) ? 0 : 2;
+      return verify(ctx, positional[0], flags) ? 0 : 2;
     case 'publish':
       publish(ctx, flags);
       return 0;

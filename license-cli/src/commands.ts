@@ -144,19 +144,38 @@ function parseDays(value: string): number {
   return days;
 }
 
-function buildPayload(ctx: CommandContext, flags: Flags): LicensePayload {
-  const email = normalizeEmail(need(flags, 'email'));
+/** Sal público de config/app.json: entra no nome do arquivo e no hash que vai no token. */
+function publicSaltOf(ctx: CommandContext): string {
+  if (ctx.publicSalt.trim() === '') throw new UsageError('Sal público não configurado em config/app.json.');
+  return ctx.publicSalt;
+}
+
+function parseEmail(value: string): string {
+  const email = normalizeEmail(value);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new UsageError('E-mail inválido.');
+  return email;
+}
+
+/** Monta o payload. O token é público, então ele leva só o hash do e-mail. */
+function buildPayload(ctx: CommandContext, flags: Flags): { payload: LicensePayload; email: string } {
+  const email = parseEmail(need(flags, 'email'));
+  const salt = publicSaltOf(ctx);
   const now = ctx.now();
-  return {
+  const payload: LicensePayload = {
     v: LICENSE_VERSION,
     licenseId: randomUUID(),
-    email,
+    emailHash: licenseFileHash(email, salt),
     plan: parsePlan(need(flags, 'plan')),
     issuedAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + parseDays(need(flags, 'days')) * 86_400_000).toISOString(),
     source: typeof flags['source'] === 'string' ? flags['source'] : 'manual',
   };
+  return { payload, email };
+}
+
+/** Início do hash, o bastante para conferir de olho um arquivo em licenses/. */
+function shortHash(hash: string): string {
+  return `${hash.slice(0, 12)}…`;
 }
 
 /* ---------- keygen ---------- */
@@ -235,7 +254,7 @@ export function checkKey(ctx: CommandContext): void {
 
 /** Emite um token avulso e o mostra (cortesias e testadores). */
 export function issue(ctx: CommandContext, flags: Flags): string {
-  const token = signLicense(buildPayload(ctx, flags), signingKey(ctx));
+  const token = signLicense(buildPayload(ctx, flags).payload, signingKey(ctx));
   ctx.out(token);
   return token;
 }
@@ -245,23 +264,26 @@ export function issue(ctx: CommandContext, flags: Flags): string {
  * emitido; sem ele, emite um novo com --email, --plan e --days.
  */
 export function publish(ctx: CommandContext, flags: Flags): string {
-  if (ctx.publicSalt.trim() === '') throw new UsageError('Sal público não configurado em config/app.json.');
+  publicSaltOf(ctx);
   let token: string;
-  let email: string;
+  let hash: string;
+  let who: string;
   if (typeof flags['token'] === 'string') {
     const publicKey = publicKeyFor(ctx);
     const result = verifyLicense(flags['token'], publicKey);
     if (!result.ok) throw new UsageError(`Token inválido (${result.reason}).`);
     token = flags['token'].trim();
-    email = result.payload.email;
+    // O arquivo é o do e-mail para o qual o token foi emitido: o hash que ele traz.
+    hash = result.payload.emailHash;
+    who = `e-mail com hash ${shortHash(hash)}`;
   } else {
-    const payload = buildPayload(ctx, flags);
+    const { payload, email } = buildPayload(ctx, flags);
     token = signLicense(payload, signingKey(ctx));
-    email = payload.email;
+    hash = payload.emailHash;
+    who = maskEmail(email);
   }
-  const hash = licenseFileHash(email, ctx.publicSalt);
   ctx.store.write(hash, { v: LICENSE_VERSION, token });
-  ctx.out(`Licença publicada em licenses/${hash}.json (${maskEmail(email)}).`);
+  ctx.out(`Licença publicada em licenses/${hash}.json (${who}).`);
   ctx.out('Faça commit e push para o GitHub Pages publicar.');
   return hash;
 }
@@ -276,8 +298,13 @@ function publicKeyFor(ctx: CommandContext): string {
   throw new UsageError('Sem chave pública: preencha "licensePublicKey" em config/app.json ou defina LICENSE_PUBLIC_KEY.');
 }
 
-export function verify(ctx: CommandContext, token: string | undefined): boolean {
-  if (!token) throw new UsageError('Uso: verify <token>');
+/**
+ * Confere assinatura, validade e revogação. O token só traz o hash do e-mail; com --email,
+ * confere também se ele foi emitido para esse e-mail.
+ */
+export function verify(ctx: CommandContext, token: string | undefined, flags: Flags = {}): boolean {
+  if (!token) throw new UsageError('Uso: verify <token> [--email <e-mail>]');
+  const email = 'email' in flags ? parseEmail(need(flags, 'email')) : null;
   const result = verifyLicense(token, publicKeyFor(ctx));
   if (!result.ok) {
     ctx.out(`INVÁLIDA: ${result.reason}`);
@@ -286,14 +313,27 @@ export function verify(ctx: CommandContext, token: string | undefined): boolean 
   const { payload } = result;
   const revoked = ctx.store.readRevoked().includes(payload.licenseId);
   const expired = Date.parse(payload.expiresAt) < ctx.now().getTime();
-  ctx.out(revoked ? 'REVOGADA' : expired ? 'VENCIDA (assinatura confere)' : 'VÁLIDA');
+  const sameEmail = email === null || licenseFileHash(email, publicSaltOf(ctx)) === payload.emailHash;
+  ctx.out(
+    revoked
+      ? 'REVOGADA'
+      : !sameEmail
+        ? 'DE OUTRO E-MAIL (assinatura confere)'
+        : expired
+          ? 'VENCIDA (assinatura confere)'
+          : 'VÁLIDA',
+  );
   ctx.out(`  licença:  ${payload.licenseId}`);
   ctx.out(`  plano:    ${payload.plan}`);
-  ctx.out(`  e-mail:   ${maskEmail(payload.email)}`);
+  ctx.out(
+    email === null
+      ? `  e-mail:   hash ${shortHash(payload.emailHash)} (use --email para conferir)`
+      : `  e-mail:   ${maskEmail(email)} ${sameEmail ? 'confere' : 'NÃO confere'}`,
+  );
   ctx.out(`  emitida:  ${payload.issuedAt}`);
   ctx.out(`  validade: ${payload.expiresAt}`);
   ctx.out(`  origem:   ${payload.source}`);
-  return !revoked && !expired;
+  return !revoked && !expired && sameEmail;
 }
 
 export function revoke(ctx: CommandContext, flags: Flags): boolean {
@@ -363,8 +403,9 @@ Comandos:
           Gera o par de chaves Ed25519. A chave privada nunca é gravada no repositório.
   issue   --email <e-mail> --plan pro|farm --days <n> [--source cortesia]
           Emite um token avulso e mostra na tela.
-  verify  <token>
-          Confere assinatura, validade e revogação de um token.
+  verify  <token> [--email <e-mail>]
+          Confere assinatura, validade e revogação de um token. O token só traz o hash do
+          e-mail; com --email, confere também se ele é desse e-mail.
   publish --email <e-mail> --plan pro|farm --days <n>   (ou --token <token>)
           Grava ou atualiza o arquivo do e-mail em licenses/.
   revoke  --license-id <id>
