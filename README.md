@@ -43,6 +43,8 @@ npm run build
 
 ### 2. Gerar o par de chaves
 
+> As chaves deste repositório já foram geradas, em 07/12/2026. Repita este passo só para trocá-las.
+
 ```powershell
 node dist/cli.js keygen --github-secret davirodriguesdasilva/filamenta-app --private-out "$env:USERPROFILE\filamenta-chave-privada.txt"
 ```
@@ -54,6 +56,15 @@ O comando:
 - mostra a chave **pública**.
 
 Cole a chave pública em `licensePublicKey`, no `config/app.json` do repositório do app, rode `npm run sync:public` lá e faça commit nos dois repositórios. A partir da versão seguinte do app, as licenças passam a ser aceitas.
+
+Para confirmar que a chave do seu cofre forma par com a pública, sem mostrar nenhuma das duas, copie a chave privada do cofre e rode:
+
+```powershell
+$env:LICENSE_PRIVATE_KEY = Get-Clipboard -Raw
+node dist/cli.js check-key
+```
+
+Ler da área de transferência evita que a chave fique gravada no histórico do PowerShell. O workflow **Licenças** faz a mesma conferência com o _Secret_ em toda execução.
 
 Se a chave privada vazar ou se perder, é preciso gerar outro par e publicar uma versão nova do app: licenças assinadas com a chave antiga deixam de valer nessa versão.
 
@@ -83,8 +94,10 @@ O `gh` pede o valor na hora. Não cole o token em chat, e-mail ou arquivo do rep
 A integração foi escrita a partir da documentação pública do Mercado Pago e testada com respostas simuladas. **Ela ainda não foi executada contra a API real.** Antes de vender, confira com credenciais de teste:
 
 ```powershell
-$env:LICENSE_PRIVATE_KEY = "<chave privada, do seu cofre>"
-$env:MP_ACCESS_TOKEN = "<token de TESTE do Mercado Pago>"
+# Copie a chave privada do cofre e rode:
+$env:LICENSE_PRIVATE_KEY = Get-Clipboard -Raw
+# Copie o token de TESTE do Mercado Pago e rode:
+$env:MP_ACCESS_TOKEN = Get-Clipboard -Raw
 node dist/cli.js sync --dry-run
 ```
 
@@ -105,7 +118,7 @@ Em _Settings → Pages_, escolha **GitHub Actions** como origem. O `pages.yml` p
 
 ## Rotina automática
 
-O workflow **Licenças** roda a cada 2 horas e também pode ser iniciado à mão (_Actions → Licenças → Run workflow_, com a opção de simular). A cada execução, o `sync`:
+O workflow **Licenças** roda a cada 2 horas e também pode ser iniciado à mão (_Actions → Licenças → Run workflow_, com a opção de simular). A cada execução, ele confere se `LICENSE_PRIVATE_KEY` forma par com a chave pública do app (`check-key`) e, em seguida, o `sync`:
 
 1. consulta as assinaturas de cada plano no Mercado Pago, percorrendo todas as páginas;
 2. considera ativas as que estão com status autorizado;
@@ -116,12 +129,13 @@ Regras que o código garante e os testes cobrem:
 
 - **Idempotente:** rodar duas vezes seguidas não gera commit novo.
 - **Falha segura:** tudo é consultado antes de gravar. Qualquer erro do Mercado Pago encerra a execução com falha visível no Actions e nenhum arquivo é alterado.
+- **Chave conferida:** uma chave privada que não forme par com a chave pública do app faz a execução falhar antes de consultar ou assinar qualquer coisa. O mesmo vale para `issue` e `publish`.
 - **Sem dados sensíveis no log:** a saída só tem contagens. E-mails, tokens e chaves nunca são impressos.
 - Assinatura cancelada ou pausada deixa de ser renovada: a licença vence sozinha no fim do período pago.
 - Licença revogada não é reemitida.
 - Cortesia emitida à mão é mantida enquanto cobrir mais do que a assinatura do mesmo e-mail.
 
-Enquanto os dois segredos não existirem, o workflow termina com um aviso e não faz nada. Se a execução encontrar zero assinaturas ativas, ela registra um aviso: pode ser verdade ou sinal de que a API mudou.
+Sem `LICENSE_PRIVATE_KEY`, o workflow termina com um aviso e não faz nada. Com ela e sem `MP_ACCESS_TOKEN`, só confere a chave e avisa que nada foi sincronizado. Se a execução encontrar zero assinaturas ativas, ela registra um aviso: pode ser verdade ou sinal de que a API mudou.
 
 O GitHub desliga workflows agendados de repositórios públicos depois de 60 dias sem atividade. O último passo do workflow reativa o próprio agendamento pela API a cada execução. Esse passo ainda não foi observado em um período longo sem commits: se um dia o agendamento aparecer desligado em _Actions_, basta clicar em _Enable workflow_.
 
@@ -141,6 +155,9 @@ node dist/cli.js verify <token>
 
 # Estorno ou contestação: revogar pelo identificador (aparece no verify)
 node dist/cli.js revoke --license-id <id>
+
+# Conferir se a chave do ambiente forma par com a chave pública do app
+node dist/cli.js check-key
 ```
 
 Depois de `publish` ou `revoke`, faça commit e push: o Pages publica em seguida e o app enxerga a mudança na próxima consulta.

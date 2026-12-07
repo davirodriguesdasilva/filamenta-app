@@ -14,6 +14,7 @@ import {
   generateLicenseKeyPair,
   licenseFileHash,
   loadPrivateKey,
+  loadPublicKey,
   normalizeEmail,
   signLicense,
   verifyLicense,
@@ -84,6 +85,43 @@ function privateKeyFrom(env: CommandContext['env']): string {
     throw new UsageError('Defina a variável de ambiente LICENSE_PRIVATE_KEY (a chave nunca é passada por argumento).');
   }
   return key.trim();
+}
+
+/** Chave pública (SPKI) que forma par com a chave privada. */
+function publicKeyOf(privateKey: string): Buffer {
+  try {
+    return createPublicKey(loadPrivateKey(privateKey)).export({ format: 'der', type: 'spki' });
+  } catch {
+    // Não repassa o erro original: ele não deve levar nenhum pedaço da chave para o log.
+    throw new UsageError('LICENSE_PRIVATE_KEY inválida: não foi possível carregar a chave.');
+  }
+}
+
+/** Chave pública embutida no app (config/app.json), ou null enquanto não for configurada. */
+function configuredPublicKey(ctx: CommandContext): Buffer | null {
+  const configured = ctx.publicKey.trim();
+  if (configured === '') return null;
+  try {
+    return loadPublicKey(configured).export({ format: 'der', type: 'spki' });
+  } catch {
+    throw new UsageError('A chave pública de config/app.json ("licensePublicKey") é inválida.');
+  }
+}
+
+/**
+ * Chave privada para assinar licenças. Com a chave pública do app configurada, as duas
+ * precisam formar um par: uma licença assinada com outra chave seria recusada por todas as
+ * instalações, então nada é assinado (nem consultado no provedor) nesse caso.
+ */
+function signingKey(ctx: CommandContext): string {
+  const privateKey = privateKeyFrom(ctx.env);
+  const configured = configuredPublicKey(ctx);
+  if (configured && !configured.equals(publicKeyOf(privateKey))) {
+    throw new UsageError(
+      'A LICENSE_PRIVATE_KEY não forma par com a chave pública de config/app.json: o app recusaria as licenças assinadas com ela.',
+    );
+  }
+  return privateKey;
 }
 
 /** "cliente@example.com" → "c***@example.com": o suficiente para o dono reconhecer. */
@@ -179,11 +217,25 @@ export function keygen(ctx: CommandContext, flags: Flags, deps: KeygenDeps = def
   ctx.out(pair.publicKey);
 }
 
+/* ---------- check-key ---------- */
+
+/**
+ * Confere se a LICENSE_PRIVATE_KEY forma par com a chave pública do app, sem mostrar nenhuma
+ * das duas. O workflow de licenças roda isto a cada execução, mesmo sem o token do Mercado Pago.
+ */
+export function checkKey(ctx: CommandContext): void {
+  if (!configuredPublicKey(ctx)) {
+    throw new UsageError('Sem chave pública: preencha "licensePublicKey" em config/app.json.');
+  }
+  signingKey(ctx);
+  ctx.out('A LICENSE_PRIVATE_KEY forma par com a chave pública de config/app.json.');
+}
+
 /* ---------- issue / publish / verify / revoke ---------- */
 
 /** Emite um token avulso e o mostra (cortesias e testadores). */
 export function issue(ctx: CommandContext, flags: Flags): string {
-  const token = signLicense(buildPayload(ctx, flags), privateKeyFrom(ctx.env));
+  const token = signLicense(buildPayload(ctx, flags), signingKey(ctx));
   ctx.out(token);
   return token;
 }
@@ -204,7 +256,7 @@ export function publish(ctx: CommandContext, flags: Flags): string {
     email = result.payload.email;
   } else {
     const payload = buildPayload(ctx, flags);
-    token = signLicense(payload, privateKeyFrom(ctx.env));
+    token = signLicense(payload, signingKey(ctx));
     email = payload.email;
   }
   const hash = licenseFileHash(email, ctx.publicSalt);
@@ -220,9 +272,7 @@ function publicKeyFor(ctx: CommandContext): string {
   if (fromEnv) return fromEnv;
   if (ctx.publicKey.trim() !== '') return ctx.publicKey.trim();
   const privateKey = ctx.env['LICENSE_PRIVATE_KEY']?.trim();
-  if (privateKey) {
-    return createPublicKey(loadPrivateKey(privateKey)).export({ format: 'der', type: 'spki' }).toString('base64');
-  }
+  if (privateKey) return publicKeyOf(privateKey).toString('base64');
   throw new UsageError('Sem chave pública: preencha "licensePublicKey" em config/app.json ou defina LICENSE_PUBLIC_KEY.');
 }
 
@@ -273,7 +323,7 @@ export async function sync(ctx: CommandContext, flags: Flags): Promise<SyncRepor
     ctx.out('Nenhum ID de plano do Mercado Pago em config/plans.json. Nada a sincronizar.');
     return null;
   }
-  const privateKey = privateKeyFrom(ctx.env);
+  const privateKey = signingKey(ctx);
   const provider =
     ctx.provider ??
     new MercadoPagoProvider({
@@ -321,6 +371,9 @@ Comandos:
           Inclui a licença em licenses/revoked.json.
   sync    [--dry-run]
           Consulta o Mercado Pago e emite ou renova as licenças em lote.
+  check-key
+          Confere se a LICENSE_PRIVATE_KEY forma par com a chave pública do app.
 
-Variáveis de ambiente: LICENSE_PRIVATE_KEY (issue, publish, sync) e MP_ACCESS_TOKEN (sync).
+Variáveis de ambiente: LICENSE_PRIVATE_KEY (issue, publish, sync, check-key) e MP_ACCESS_TOKEN (sync).
+Os comandos que assinam recusam uma chave privada que não forme par com a chave pública do app.
 `;

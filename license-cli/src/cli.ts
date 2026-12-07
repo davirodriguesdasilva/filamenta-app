@@ -3,7 +3,19 @@
  * Ponto de entrada do license-cli. Erros esperados saem com uma linha curta; nada aqui
  * imprime e-mails, tokens de terceiros ou segredos (o log do GitHub Actions é público).
  */
-import { HELP, UsageError, issue, keygen, parseArgs, publish, revoke, sync, verify, type CommandContext } from './commands.js';
+import {
+  HELP,
+  UsageError,
+  checkKey,
+  issue,
+  keygen,
+  parseArgs,
+  publish,
+  revoke,
+  sync,
+  verify,
+  type CommandContext,
+} from './commands.js';
 import { loadPublicConfig } from './config.js';
 import { ProviderError } from './provider.js';
 import { FileLicenseStore } from './store.js';
@@ -44,6 +56,9 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     case 'sync':
       await sync(ctx, flags);
+      return 0;
+    case 'check-key':
+      checkKey(ctx);
       return 0;
     default:
       throw new UsageError(`Comando desconhecido: ${command}. Use "help" para ver a lista.`);

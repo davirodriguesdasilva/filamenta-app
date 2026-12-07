@@ -1,6 +1,7 @@
 name: Licenças
 
-# Consulta as assinaturas no Mercado Pago e emite ou renova as licenças (license-cli sync).
+# Confere a chave das licenças (license-cli check-key), consulta as assinaturas no Mercado
+# Pago e emite ou renova as licenças (license-cli sync).
 # Os segredos LICENSE_PRIVATE_KEY e MP_ACCESS_TOKEN ficam só nos Secrets deste repositório.
 
 on:
@@ -35,32 +36,49 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # key: a chave das licenças existe (dá para conferi-la).
+      # ready: as duas existem (dá para sincronizar).
       - name: Conferir segredos
         id: secrets
         env:
           LICENSE_PRIVATE_KEY: ${{ secrets.LICENSE_PRIVATE_KEY }}
           MP_ACCESS_TOKEN: ${{ secrets.MP_ACCESS_TOKEN }}
         run: |
-          if [ -z "$LICENSE_PRIVATE_KEY" ] || [ -z "$MP_ACCESS_TOKEN" ]; then
+          if [ -z "$LICENSE_PRIVATE_KEY" ]; then
+            echo "key=false" >> "$GITHUB_OUTPUT"
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Segredos LICENSE_PRIVATE_KEY e MP_ACCESS_TOKEN ainda não configurados. Nada foi sincronizado."
+            echo "::warning::Segredo LICENSE_PRIVATE_KEY ainda não configurado. Nada foi sincronizado."
+          elif [ -z "$MP_ACCESS_TOKEN" ]; then
+            echo "key=true" >> "$GITHUB_OUTPUT"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Segredo MP_ACCESS_TOKEN ainda não configurado. Só a chave das licenças foi conferida; nada foi sincronizado."
           else
+            echo "key=true" >> "$GITHUB_OUTPUT"
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/setup-node@v7
-        if: steps.secrets.outputs.ready == 'true'
+        if: steps.secrets.outputs.key == 'true'
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: license-cli/package-lock.json
 
       - name: Instalar e compilar o license-cli
-        if: steps.secrets.outputs.ready == 'true'
+        if: steps.secrets.outputs.key == 'true'
         working-directory: license-cli
         run: |
           npm ci
           npm run build
+
+      # Uma chave privada de outro par assinaria licenças que o app recusa: falha aqui, antes
+      # de consultar o Mercado Pago ou gravar qualquer arquivo.
+      - name: Conferir a chave das licenças
+        if: steps.secrets.outputs.key == 'true'
+        working-directory: license-cli
+        env:
+          LICENSE_PRIVATE_KEY: ${{ secrets.LICENSE_PRIVATE_KEY }}
+        run: node dist/cli.js check-key
 
       # Falha segura: se o Mercado Pago responder com erro, o comando termina com erro antes
       # de gravar qualquer arquivo, e os passos de commit abaixo não rodam.

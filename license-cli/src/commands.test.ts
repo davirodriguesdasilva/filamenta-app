@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   HELP,
   UsageError,
+  checkKey,
   formatReport,
   issue,
   keygen,
@@ -202,7 +203,7 @@ describe('publish', () => {
 
   it('recusa token inválido ou assinado por outra chave', () => {
     const other = generateLicenseKeyPair();
-    const foreign = issue(context({ env: { LICENSE_PRIVATE_KEY: other.privateKey } }), {
+    const foreign = issue(context({ env: { LICENSE_PRIVATE_KEY: other.privateKey }, publicKey: other.publicKey }), {
       email: 'b@example.com',
       plan: 'farm',
       days: '10',
@@ -262,6 +263,72 @@ describe('verify', () => {
     expect(verify(context({ publicKey: '' }), token)).toBe(true);
     // Sem nenhuma das três, explica o que falta.
     expect(() => verify(context({ publicKey: ' ', env: {} }), token)).toThrow('Sem chave pública');
+    // Chave privada ilegível: erro esperado, sem repetir o valor recebido.
+    const garbage = 'nao-e-uma-chave-valida';
+    expect(() => verify(context({ publicKey: '', env: { LICENSE_PRIVATE_KEY: garbage } }), token)).toThrow(
+      'LICENSE_PRIVATE_KEY inválida',
+    );
+  });
+});
+
+describe('chave de assinatura', () => {
+  const other = generateLicenseKeyPair();
+  const foreignKey = { env: { LICENSE_PRIVATE_KEY: other.privateKey } };
+  const args = { email: 'a@example.com', plan: 'pro', days: '30' };
+
+  it('check-key confirma o par sem mostrar nenhuma das chaves', () => {
+    checkKey(context());
+
+    expect(lines).toHaveLength(1);
+    expect(output()).toContain('forma par');
+    expect(output()).not.toContain(keys.privateKey);
+    expect(output()).not.toContain(keys.publicKey);
+  });
+
+  it('check-key aponta chave de outro par, ausente ou ilegível', () => {
+    expect(() => checkKey(context(foreignKey))).toThrow('não forma par');
+    expect(() => checkKey(context({ env: {} }))).toThrow('LICENSE_PRIVATE_KEY');
+
+    const garbage = 'nao-e-uma-chave-valida';
+    let message = '';
+    try {
+      checkKey(context({ env: { LICENSE_PRIVATE_KEY: garbage } }));
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain('LICENSE_PRIVATE_KEY inválida');
+    expect(message).not.toContain(garbage);
+    expect(lines).toEqual([]);
+  });
+
+  it('check-key exige a chave pública do app, e válida', () => {
+    expect(() => checkKey(context({ publicKey: ' ' }))).toThrow('Sem chave pública');
+    expect(() => checkKey(context({ publicKey: 'nao-e-uma-chave' }))).toThrow('("licensePublicKey") é inválida');
+  });
+
+  it('issue, publish e sync não assinam com chave de outro par', async () => {
+    let consulted = false;
+    const provider: PaymentProvider = {
+      name: 'mercadopago',
+      listActiveSubscriptions: () => {
+        consulted = true;
+        return Promise.resolve({ subscriptions: [], incomplete: 0 });
+      },
+    };
+
+    expect(() => issue(context(foreignKey), args)).toThrow('não forma par');
+    expect(() => publish(context(foreignKey), args)).toThrow('não forma par');
+    await expect(sync(context({ ...foreignKey, provider }), {})).rejects.toThrow('não forma par');
+
+    // Nada foi consultado, assinado, gravado ou mostrado.
+    expect(consulted).toBe(false);
+    expect(store.writes).toEqual([]);
+    expect(lines).toEqual([]);
+  });
+
+  it('sem chave pública configurada, assina com a chave do ambiente', () => {
+    const token = issue(context({ ...foreignKey, publicKey: '' }), args);
+    expect(verifyLicense(token, other.publicKey).ok).toBe(true);
   });
 });
 
@@ -360,7 +427,7 @@ describe('sync', () => {
 
 describe('ajuda', () => {
   it('lista todos os comandos', () => {
-    for (const command of ['keygen', 'issue', 'verify', 'publish', 'revoke', 'sync']) {
+    for (const command of ['keygen', 'issue', 'verify', 'publish', 'revoke', 'sync', 'check-key']) {
       expect(HELP).toContain(command);
     }
   });
