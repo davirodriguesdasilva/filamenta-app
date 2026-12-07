@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <title>Filamenta: custo e lucro de cada peça da sua fazenda de impressão 3D</title>
+    <meta
+      name="description"
+      content="Filamenta é um app para Windows que mostra o custo real e o lucro de cada peça impressa em 3D, por canal de venda. Controle carretéis, fila de impressão, estoque e pedidos. Seus dados ficam no seu computador."
+    />
+    <link rel="icon" href="assets/icone.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="assets/site.css" />
+  </head>
+  <body>
+    <a class="skip" href="#conteudo">Ir para o conteúdo</a>
+
+    <header class="top">
+      <div class="wrap">
+        <a class="brand" href="./"><img src="assets/icone.svg" alt="" width="32" height="32" />Filamenta</a>
+        <nav class="nav" aria-label="Seções">
+          <a href="#instalar">Como instalar</a>
+          <a href="#planos">Planos</a>
+          <a href="calculadora.html">Calculadora grátis</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="conteudo">
+      <section class="hero">
+        <div class="wrap hero-grid">
+          <div>
+            <h1>Saiba quanto custa e quanto sobra em cada peça que você imprime.</h1>
+            <p class="lead">
+              O Filamenta junta filamento, hora de máquina, falhas, embalagem e as taxas de cada marketplace para
+              mostrar o lucro real por peça. E ainda cuida dos carretéis, da fila de impressão, do estoque e dos
+              pedidos.
+            </p>
+            <div class="hero-actions">
+              <a
+                class="btn btn-primary btn-lg"
+                id="baixar"
+                href="https://github.com/davirodriguesdasilva/filamenta-app/releases/latest"
+                >Baixar para Windows</a
+              >
+              <a class="btn btn-ghost btn-lg" href="calculadora.html">Calcular um preço agora</a>
+            </div>
+            <p class="hero-note small dim" id="baixar-info">Windows 10 ou 11, 64 bits. Grátis para começar.</p>
+          </div>
+
+          <div class="card sample" id="exemplo" hidden>
+            <div class="sample-head">
+              <span class="badge">Exemplo</span>
+              <span class="small dim" id="exemplo-canal"></span>
+            </div>
+            <p class="small dim" id="exemplo-descricao"></p>
+            <div class="sample-head mt-14">
+              <span class="dim">Preço sugerido</span>
+              <span class="sample-price" id="exemplo-preco"></span>
+            </div>
+            <div class="bar" id="exemplo-barra" role="img"></div>
+            <ul class="legend" id="exemplo-legenda"></ul>
+            <p class="small mt-14"><a href="calculadora.html">Refazer esta conta com os seus números</a></p>
+          </div>
+        </div>
+      </section>
+
+      <section aria-labelledby="t-recursos">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 id="t-recursos">Feito para quem vende o que imprime</h2>
+            <p>Do arquivo fatiado até o pedido enviado, sem planilha paralela.</p>
+          </div>
+          <div class="grid-3">
+            <div class="card feature">
+              <h3>Custo real por peça</h3>
+              <p>
+                Importe o .3mf ou o .gcode do fatiador: o app lê peso, tempo e cores e calcula material, máquina,
+                falhas, extras e acabamento.
+              </p>
+            </div>
+            <div class="card feature">
+              <h3>Preço por canal de venda</h3>
+              <p>
+                Comissão, taxa fixa, frete, anúncios e imposto de cada canal entram na conta. Você vê o preço
+                sugerido e quanto sobra em cada um.
+              </p>
+            </div>
+            <div class="card feature">
+              <h3>Carretéis sob controle</h3>
+              <p>
+                Cada impressão concluída desconta o filamento usado. O app avisa antes de começar se o carretel não
+                dá para o trabalho.
+              </p>
+            </div>
+            <div class="card feature">
+              <h3>Fila de impressão</h3>
+              <p>Organize os trabalhos por impressora, registre o que deu certo e o que falhou, e veja a taxa de falha real.</p>
+            </div>
+            <div class="card feature">
+              <h3>Pedidos e estoque</h3>
+              <p>Lance pedidos à mão ou importe a planilha da Shopee e do Mercado Livre. O estoque de peças prontas acompanha.</p>
+            </div>
+            <div class="card feature">
+              <h3>Seus dados são seus</h3>
+              <p>
+                Tudo fica no seu computador e funciona sem internet. O backup, se você quiser, vai para o seu próprio
+                Google Drive.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="instalar" aria-labelledby="t-instalar">
+        <div class="wrap grid-2">
+          <div>
+            <div class="section-head">
+              <h2 id="t-instalar">Como instalar</h2>
+              <p>Leva menos de um minuto e não pede senha de administrador.</p>
+            </div>
+            <ol class="steps">
+              <li>
+                <div>
+                  <strong>Baixe o instalador</strong>
+                  <p>Clique em “Baixar para Windows”. O arquivo se chama <span id="arquivo-nome">Filamenta-Setup, seguido do número da versão</span>.</p>
+                </div>
+              </li>
+              <li>
+                <div>
+                  <strong>Abra o arquivo baixado</strong>
+                  <p>Dê dois cliques nele, na pasta Downloads ou na barra do navegador.</p>
+                </div>
+              </li>
+              <li>
+                <div>
+                  <strong>Se aparecer a tela azul do Windows, libere a instalação</strong>
+                  <p>Clique em <kbd>Mais informações</kbd> e depois em <kbd>Executar assim mesmo</kbd>. Veja ao lado por que isso acontece.</p>
+                </div>
+              </li>
+              <li>
+                <div>
+                  <strong>Pronto</strong>
+                  <p>O Filamenta instala sozinho, cria o atalho na área de trabalho e no menu Iniciar e já abre.</p>
+                </div>
+              </li>
+            </ol>
+          </div>
+
+          <div>
+            <div class="callout">
+              <h3>“O Windows protegeu o computador”: o que é esse aviso?</h3>
+              <p>
+                É o Windows SmartScreen. Ele aparece para qualquer programa novo cujo instalador ainda não tem um
+                certificado de assinatura digital pago, e o Filamenta ainda não tem.
+              </p>
+              <p>
+                Para instalar, clique no link <kbd>Mais informações</kbd> (fica no texto do aviso) e depois no botão
+                <kbd>Executar assim mesmo</kbd>.
+              </p>
+              <p class="small dim">
+                Baixe sempre por esta página. O instalador oficial fica nas versões publicadas em
+                <a id="link-releases" href="https://github.com/davirodriguesdasilva/filamenta-app/releases">github.com/davirodriguesdasilva/filamenta-app</a>.
+              </p>
+            </div>
+            <div class="callout info">
+              <h3>Atualizações</h3>
+              <p>
+                O app procura versões novas sozinho, baixa em segundo plano e pergunta se você quer reiniciar. Não é
+                preciso voltar aqui para atualizar.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="planos" aria-labelledby="t-planos">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 id="t-planos">Planos</h2>
+            <p id="planos-resumo">Comece grátis. Assine quando sua fazenda crescer.</p>
+          </div>
+          <div class="cycle" role="group" aria-label="Forma de cobrança" id="ciclo" hidden>
+            <button type="button" data-ciclo="monthly" aria-pressed="true">Mensal</button>
+            <button type="button" data-ciclo="yearly" aria-pressed="false">Anual</button>
+          </div>
+          <div class="grid-3" id="planos-lista">
+            <p class="dim">Os planos aparecem aqui. Se a lista não carregar, abra o app: os mesmos planos estão em Configurações.</p>
+          </div>
+          <p class="small dim mt-16">
+            A assinatura é feita dentro do app, pelo Mercado Pago, e pode ser cancelada quando você quiser. Se o plano
+            vencer, nada é apagado: o que passar do limite do plano Grátis fica só para consulta.
+          </p>
+        </div>
+      </section>
+
+      <section aria-labelledby="t-duvidas">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 id="t-duvidas">Perguntas comuns</h2>
+          </div>
+          <details>
+            <summary>Onde ficam os meus dados?</summary>
+            <p>
+              No seu computador, em um banco de dados local. O Filamenta não tem servidor próprio e não envia seus
+              produtos, custos ou pedidos para ninguém. Nos planos pagos e no período de teste, você pode ligar o
+              backup automático para o seu próprio Google Drive.
+            </p>
+          </details>
+          <details>
+            <summary>Preciso de internet para usar?</summary>
+            <p>
+              Não. O app funciona sem conexão. A internet só é usada para entrar com a conta Google, conferir a
+              assinatura, fazer backup no Drive e baixar atualizações.
+            </p>
+          </details>
+          <details>
+            <summary>Funciona com qual fatiador?</summary>
+            <p>
+              O app lê arquivos .3mf fatiados do Bambu Studio e do OrcaSlicer e arquivos .gcode do Bambu Studio,
+              OrcaSlicer, PrusaSlicer e Cura. Se o arquivo não trouxer alguma informação, você preenche à mão.
+            </p>
+          </details>
+          <details>
+            <summary>As taxas dos marketplaces já vêm preenchidas?</summary>
+            <p>
+              O app traz modelos para Shopee e Mercado Livre, com a data em que foram conferidos na página oficial.
+              As taxas mudam e dependem do seu perfil de vendedor: confira e ajuste as suas antes de precificar.
+            </p>
+          </details>
+          <details>
+            <summary>Tem versão para Mac ou Linux?</summary>
+            <p>Por enquanto, só para Windows 10 e 11 de 64 bits.</p>
+          </details>
+        </div>
+      </section>
+
+      <section>
+        <div class="wrap">
+          <div class="card cta">
+            <h2>Quer só fazer uma conta rápida?</h2>
+            <p>A calculadora gratuita usa as mesmas contas do app. Não precisa instalar nem se cadastrar.</p>
+            <a class="btn btn-primary" href="calculadora.html">Abrir a calculadora de preço</a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap">
+        <span>Filamenta · gestão para fazendas de impressão 3D</span>
+        <span><a href="calculadora.html">Calculadora</a> · <a href="#instalar">Como instalar</a> · <a href="#planos">Planos</a></span>
+      </div>
+    </footer>
+
+    <script type="module" src="assets/home.js"></script>
+  </body>
+</html>

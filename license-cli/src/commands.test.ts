@@ -1,0 +1,367 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  HELP,
+  UsageError,
+  formatReport,
+  issue,
+  keygen,
+  maskEmail,
+  parseArgs,
+  publish,
+  revoke,
+  sync,
+  verify,
+  type CommandContext,
+  type KeygenDeps,
+} from './commands.js';
+import type { PaymentProvider } from './provider.js';
+import { MemoryLicenseStore } from './store.js';
+import type { PlanBinding } from './sync.js';
+import {
+  decodeLicense,
+  generateLicenseKeyPair,
+  licenseFileHash,
+  signLicense,
+  verifyLicense,
+} from './vendor/license-format.js';
+
+// Chaves geradas em memória a cada execução: nenhuma chave real entra nos testes.
+const keys = generateLicenseKeyPair();
+const SALT = 'sal-de-teste';
+const NOW = new Date('2026-12-07T12:00:00.000Z');
+const BINDINGS: PlanBinding[] = [{ planId: 'plano-pro', plan: 'pro', cycle: 'monthly' }];
+
+let store: MemoryLicenseStore;
+let lines: string[];
+
+beforeEach(() => {
+  store = new MemoryLicenseStore();
+  lines = [];
+});
+
+function context(overrides: Partial<CommandContext> = {}): CommandContext {
+  return {
+    env: { LICENSE_PRIVATE_KEY: keys.privateKey },
+    store,
+    publicSalt: SALT,
+    publicKey: keys.publicKey,
+    bindings: BINDINGS,
+    now: () => NOW,
+    out: (line) => lines.push(line),
+    ...overrides,
+  };
+}
+
+const output = (): string => lines.join('\n');
+
+describe('parseArgs', () => {
+  it('separa opções e argumentos posicionais', () => {
+    expect(parseArgs(['token.abc', '--email', 'a@example.com', '--plan=pro', '--dry-run', '--days', '30'])).toEqual({
+      positional: ['token.abc'],
+      flags: { email: 'a@example.com', plan: 'pro', 'dry-run': true, days: '30' },
+    });
+    expect(parseArgs(['--a', '--b'])).toEqual({ positional: [], flags: { a: true, b: true } });
+    expect(parseArgs([])).toEqual({ positional: [], flags: {} });
+  });
+});
+
+describe('maskEmail', () => {
+  it('mostra só a primeira letra e o domínio', () => {
+    expect(maskEmail('cliente@example.com')).toBe('c***@example.com');
+    expect(maskEmail('sem-arroba')).toBe('***');
+    expect(maskEmail('@example.com')).toBe('***');
+  });
+});
+
+describe('keygen', () => {
+  const noop: KeygenDeps = {
+    setGithubSecret: () => {
+      throw new Error('não deveria gravar segredo');
+    },
+    writeFile: () => {
+      throw new Error('não deveria gravar arquivo');
+    },
+  };
+
+  it('exige um destino para a chave privada', () => {
+    expect(() => keygen(context(), {}, noop)).toThrow(UsageError);
+    expect(lines).toEqual([]);
+  });
+
+  it('grava a chave privada nos Secrets do GitHub sem mostrá-la', () => {
+    const secrets: Array<{ repo: string; name: string; value: string }> = [];
+    keygen(
+      context(),
+      { 'github-secret': 'dono/filamenta-app' },
+      { ...noop, setGithubSecret: (repo, name, value) => secrets.push({ repo, name, value }) },
+    );
+
+    expect(secrets).toHaveLength(1);
+    expect(secrets[0]).toMatchObject({ repo: 'dono/filamenta-app', name: 'LICENSE_PRIVATE_KEY' });
+    const privateKey = secrets[0]!.value;
+    expect(output()).not.toContain(privateKey);
+    // A chave pública mostrada é o par da privada gravada.
+    const publicKey = lines[lines.length - 1]!;
+    const token = signLicense(
+      {
+        v: 1,
+        licenseId: 'x',
+        email: 'a@example.com',
+        plan: 'pro',
+        issuedAt: NOW.toISOString(),
+        expiresAt: NOW.toISOString(),
+        source: 'teste',
+      },
+      privateKey,
+    );
+    expect(verifyLicense(token, publicKey).ok).toBe(true);
+  });
+
+  it('grava a chave privada num arquivo escolhido pelo dono', () => {
+    const written: Array<{ path: string; content: string }> = [];
+    keygen(context(), { 'private-out': 'C:/cofre/chave.txt' }, { ...noop, writeFile: (path, content) => written.push({ path, content }) });
+
+    expect(written).toHaveLength(1);
+    expect(written[0]!.path).toBe('C:/cofre/chave.txt');
+    expect(output()).not.toContain(written[0]!.content.trim());
+    expect(output()).toContain('cofre de senhas');
+  });
+
+  it('só mostra a chave privada com --print-private, e nunca em CI', () => {
+    keygen(context(), { 'print-private': true }, noop);
+    expect(output()).toContain('CHAVE PRIVADA');
+    expect(lines).toHaveLength(4);
+
+    lines = [];
+    expect(() => keygen(context({ env: { CI: 'true' } }), { 'print-private': true }, noop)).toThrow('CI');
+    expect(lines).toEqual([]);
+  });
+});
+
+describe('issue', () => {
+  it('emite um token avulso válido', () => {
+    const token = issue(context(), { email: ' Cliente@Example.com ', plan: 'farm', days: '30', source: 'cortesia' });
+
+    expect(lines).toEqual([token]);
+    const result = verifyLicense(token, keys.publicKey);
+    expect(result.ok && result.payload).toMatchObject({
+      email: 'cliente@example.com',
+      plan: 'farm',
+      issuedAt: NOW.toISOString(),
+      expiresAt: '2027-01-06T12:00:00.000Z',
+      source: 'cortesia',
+    });
+  });
+
+  it('usa "manual" como origem padrão e gera um id por licença', () => {
+    const a = decodeLicense(issue(context(), { email: 'a@example.com', plan: 'pro', days: '1' }));
+    const b = decodeLicense(issue(context(), { email: 'a@example.com', plan: 'pro', days: '1' }));
+    expect(a?.source).toBe('manual');
+    expect(a?.licenseId).not.toBe(b?.licenseId);
+  });
+
+  it('valida as opções', () => {
+    const base = { email: 'a@example.com', plan: 'pro', days: '30' };
+    expect(() => issue(context(), { ...base, email: 'sem-arroba' })).toThrow('E-mail inválido');
+    expect(() => issue(context(), { ...base, plan: 'free' })).toThrow('"pro" ou "farm"');
+    for (const days of ['0', '1.5', 'abc', '99999']) {
+      expect(() => issue(context(), { ...base, days })).toThrow('--days');
+    }
+    expect(() => issue(context(), { plan: 'pro', days: '30' })).toThrow('--email');
+    expect(() => issue(context(), { ...base, days: true })).toThrow('--days');
+  });
+
+  it('exige a chave privada no ambiente', () => {
+    expect(() => issue(context({ env: {} }), { email: 'a@example.com', plan: 'pro', days: '30' })).toThrow(
+      'LICENSE_PRIVATE_KEY',
+    );
+    expect(() => issue(context({ env: { LICENSE_PRIVATE_KEY: '  ' } }), { email: 'a@example.com', plan: 'pro', days: '30' })).toThrow(
+      UsageError,
+    );
+  });
+});
+
+describe('publish', () => {
+  it('emite e grava o arquivo do e-mail, sem mostrar o e-mail inteiro', () => {
+    const hash = publish(context(), { email: 'cliente@example.com', plan: 'pro', days: '365' });
+
+    expect(hash).toBe(licenseFileHash('cliente@example.com', SALT));
+    const file = store.read(hash);
+    expect(file && verifyLicense(file.token, keys.publicKey).ok).toBe(true);
+    expect(output()).toContain('c***@example.com');
+    expect(output()).not.toContain('cliente@example.com');
+  });
+
+  it('publica um token já emitido', () => {
+    const token = issue(context(), { email: 'b@example.com', plan: 'farm', days: '10' });
+    const hash = publish(context({ env: {} }), { token: ` ${token} ` });
+
+    expect(hash).toBe(licenseFileHash('b@example.com', SALT));
+    expect(store.read(hash)).toEqual({ v: 1, token });
+  });
+
+  it('recusa token inválido ou assinado por outra chave', () => {
+    const other = generateLicenseKeyPair();
+    const foreign = issue(context({ env: { LICENSE_PRIVATE_KEY: other.privateKey } }), {
+      email: 'b@example.com',
+      plan: 'farm',
+      days: '10',
+    });
+    expect(() => publish(context(), { token: foreign })).toThrow('BAD_SIGNATURE');
+    expect(() => publish(context(), { token: 'lixo' })).toThrow('MALFORMED');
+    expect(store.writes).toEqual([]);
+  });
+
+  it('exige o sal público', () => {
+    expect(() => publish(context({ publicSalt: '' }), { email: 'a@example.com', plan: 'pro', days: '1' })).toThrow(
+      'Sal público',
+    );
+  });
+});
+
+describe('verify', () => {
+  it('confirma um token válido, mostrando o e-mail mascarado', () => {
+    const token = issue(context(), { email: 'cliente@example.com', plan: 'pro', days: '30' });
+    lines = [];
+
+    expect(verify(context(), token)).toBe(true);
+
+    expect(lines[0]).toBe('VÁLIDA');
+    expect(output()).toContain('c***@example.com');
+    expect(output()).not.toContain('cliente@example.com');
+    expect(output()).toContain('plano:    pro');
+  });
+
+  it('aponta token vencido, revogado ou inválido', () => {
+    const token = issue(context(), { email: 'a@example.com', plan: 'pro', days: '1' });
+    const later = () => new Date('2027-06-01T00:00:00.000Z');
+
+    lines = [];
+    expect(verify(context({ now: later }), token)).toBe(false);
+    expect(lines[0]).toContain('VENCIDA');
+
+    store.addRevoked(decodeLicense(token)!.licenseId);
+    lines = [];
+    expect(verify(context(), token)).toBe(false);
+    expect(lines[0]).toBe('REVOGADA');
+
+    lines = [];
+    expect(verify(context(), 'lixo')).toBe(false);
+    expect(lines).toEqual(['INVÁLIDA: MALFORMED']);
+
+    expect(() => verify(context(), undefined)).toThrow('Uso: verify');
+  });
+
+  it('escolhe a chave pública: ambiente, configuração ou derivada da privada', () => {
+    const token = issue(context(), { email: 'a@example.com', plan: 'pro', days: '30' });
+    const other = generateLicenseKeyPair();
+
+    // LICENSE_PUBLIC_KEY tem prioridade sobre a configuração.
+    expect(verify(context({ env: { LICENSE_PUBLIC_KEY: other.publicKey } }), token)).toBe(false);
+    // Sem chave pública configurada, deriva da privada.
+    expect(verify(context({ publicKey: '' }), token)).toBe(true);
+    // Sem nenhuma das três, explica o que falta.
+    expect(() => verify(context({ publicKey: ' ', env: {} }), token)).toThrow('Sem chave pública');
+  });
+});
+
+describe('revoke', () => {
+  it('inclui a licença na lista e avisa quando já estava', () => {
+    expect(revoke(context(), { 'license-id': 'lic-1' })).toBe(true);
+    expect(store.readRevoked()).toEqual(['lic-1']);
+    expect(output()).toContain('commit e push');
+
+    lines = [];
+    expect(revoke(context(), { 'license-id': 'lic-1' })).toBe(false);
+    expect(output()).toContain('já estava revogada');
+    expect(() => revoke(context(), {})).toThrow('--license-id');
+  });
+});
+
+describe('sync', () => {
+  const provider: PaymentProvider = {
+    name: 'mercadopago',
+    listActiveSubscriptions: (planId) =>
+      Promise.resolve({
+        subscriptions: [{ id: 's1', planId, payerEmail: 'cliente@example.com', nextPaymentAt: '2027-01-02T00:00:00.000Z' }],
+        incomplete: 0,
+      }),
+  };
+  const empty: PaymentProvider = {
+    name: 'mercadopago',
+    listActiveSubscriptions: () => Promise.resolve({ subscriptions: [], incomplete: 0 }),
+  };
+
+  it('emite as licenças e mostra só contagens', async () => {
+    const report = await sync(context({ provider }), {});
+
+    expect(report).toMatchObject({ plansChecked: 1, activeSubscriptions: 1, issued: 1 });
+    expect(store.writes).toHaveLength(1);
+    expect(lines).toEqual(formatReport(report!));
+    expect(output()).not.toContain('@');
+    const file = store.read(licenseFileHash('cliente@example.com', SALT))!;
+    expect(output()).not.toContain(file.token);
+    expect(decodeLicense(file.token)?.expiresAt).toBe('2027-01-05T00:00:00.000Z');
+  });
+
+  it('--dry-run consulta tudo e não grava nada', async () => {
+    const report = await sync(context({ provider }), { 'dry-run': true });
+
+    expect(report?.issued).toBe(1);
+    expect(store.writes).toEqual([]);
+    expect(lines[0]).toContain('nenhum arquivo foi gravado');
+  });
+
+  it('sem IDs de plano configurados, encerra sem exigir segredos', async () => {
+    expect(await sync(context({ bindings: [], env: {} }), {})).toBeNull();
+    expect(output()).toContain('Nada a sincronizar');
+  });
+
+  it('exige os dois segredos no ambiente', async () => {
+    await expect(sync(context({ env: {} }), {})).rejects.toThrow('LICENSE_PRIVATE_KEY');
+    await expect(sync(context(), {})).rejects.toThrow('MP_ACCESS_TOKEN');
+    await expect(sync(context({ env: { LICENSE_PRIVATE_KEY: keys.privateKey, MP_ACCESS_TOKEN: ' ' } }), {})).rejects.toThrow(
+      UsageError,
+    );
+    expect(store.writes).toEqual([]);
+  });
+
+  it('avisa quando nenhuma assinatura ativa foi encontrada', async () => {
+    await sync(context({ provider: empty }), {});
+    expect(lines[lines.length - 1]).toMatch(/^Aviso: Nenhuma assinatura ativa/);
+
+    lines = [];
+    await sync(context({ provider: empty, env: { LICENSE_PRIVATE_KEY: keys.privateKey, GITHUB_ACTIONS: 'true' } }), {});
+    expect(lines[lines.length - 1]).toMatch(/^::warning::Nenhuma assinatura ativa/);
+  });
+
+  it('monta o provedor do Mercado Pago com o token do ambiente', async () => {
+    const original = globalThis.fetch;
+    const seen: string[] = [];
+    globalThis.fetch = ((url: string, init: { headers: Record<string, string> }) => {
+      seen.push(`${new URL(url).pathname} ${init.headers['Authorization']}`);
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ paging: { offset: 0, limit: 50, total: 0 }, results: [] }),
+      });
+    }) as unknown as typeof fetch;
+    try {
+      const env = { LICENSE_PRIVATE_KEY: keys.privateKey, MP_ACCESS_TOKEN: 'TEST-token-do-ambiente' };
+      const report = await sync(context({ env }), {});
+      expect(report?.plansChecked).toBe(1);
+      expect(seen).toEqual(['/preapproval/search Bearer TEST-token-do-ambiente']);
+      expect(output()).not.toContain('TEST-token-do-ambiente');
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
+describe('ajuda', () => {
+  it('lista todos os comandos', () => {
+    for (const command of ['keygen', 'issue', 'verify', 'publish', 'revoke', 'sync']) {
+      expect(HELP).toContain(command);
+    }
+  });
+});

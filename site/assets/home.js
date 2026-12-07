@@ -1,0 +1,162 @@
+// Página inicial: botão de download, planos e o exemplo do topo.
+import { formatBRL } from './cost-engine.js';
+import { EXAMPLE, compute, el, feesFromPreset, loadSiteData, renderBreakdown } from './common.js';
+
+const byId = (id) => document.getElementById(id);
+
+/* ---------- Download ---------- */
+
+function formatSize(bytes) {
+  return `${Math.round(bytes / (1024 * 1024))} MB`;
+}
+
+/**
+ * Aponta o botão direto para o instalador da versão mais recente. Sem resposta do GitHub,
+ * o botão continua levando para a página de versões.
+ */
+async function setupDownload(site) {
+  const repo = `${site.githubOwner}/${site.publicRepo}`;
+  const button = byId('baixar');
+  const info = byId('baixar-info');
+  button.href = `https://github.com/${repo}/releases/latest`;
+  byId('link-releases').href = `https://github.com/${repo}/releases`;
+  byId('link-releases').textContent = `github.com/${repo}`;
+
+  let response;
+  try {
+    response = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+  } catch {
+    return;
+  }
+  if (response.status === 404) {
+    button.setAttribute('aria-disabled', 'true');
+    button.removeAttribute('href');
+    info.textContent = 'A primeira versão ainda não foi publicada. Volte em breve.';
+    return;
+  }
+  if (!response.ok) return;
+  const release = await response.json();
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const installer = assets.find((asset) => typeof asset.name === 'string' && asset.name.toLowerCase().endsWith('.exe'));
+  const expected = `https://github.com/${repo}/releases/download/`;
+  if (!installer || typeof installer.browser_download_url !== 'string') return;
+  // Só aceita endereço do próprio repositório de versões.
+  if (!installer.browser_download_url.startsWith(expected)) return;
+
+  button.href = installer.browser_download_url;
+  byId('arquivo-nome').textContent = installer.name;
+  const version = typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/, '') : '';
+  const parts = ['Windows 10 ou 11, 64 bits'];
+  if (version) parts.push(`versão ${version}`);
+  if (Number.isFinite(installer.size)) parts.push(formatSize(installer.size));
+  info.textContent = `${parts.join(' · ')}. Grátis para começar.`;
+}
+
+/* ---------- Planos ---------- */
+
+const LIMIT_ROWS = [
+  ['printers', 'impressora', 'impressoras', 'Impressoras ilimitadas'],
+  ['products', 'produto', 'produtos', 'Produtos ilimitados'],
+  ['activeSpools', 'carretel ativo', 'carretéis ativos', 'Carretéis ativos ilimitados'],
+  ['ordersPerMonth', 'pedido por mês', 'pedidos por mês', 'Pedidos ilimitados'],
+  ['channels', 'canal de venda', 'canais de venda', 'Custo e preço em todos os canais'],
+];
+
+const FEATURE_ROWS = [
+  ['sliceImport', 'Importar arquivo fatiado'],
+  ['spreadsheetImport', 'Importar planilha de pedidos'],
+  ['whatToPrint', '"O que imprimir agora"'],
+  ['reports', 'Relatórios e exportação'],
+  ['driveBackup', 'Backup automático no Google Drive'],
+  ['qrLabelsAndQuotes', 'Etiquetas com QR e orçamentos em PDF (em breve)'],
+];
+
+function planCard(key, plan, cycle) {
+  const yearly = cycle === 'yearly' && plan.priceYearlyCents !== null;
+  const cents = yearly ? plan.priceYearlyCents : plan.priceMonthlyCents;
+  const price = el('div', { class: 'plan-price', text: cents === 0 ? 'R$ 0' : formatBRL(cents) });
+  if (cents !== 0) price.append(el('small', { text: yearly ? ' /ano' : ' /mês' }));
+
+  const items = [];
+  for (const [limit, one, many, unlimited] of LIMIT_ROWS) {
+    const value = plan.limits[limit];
+    items.push(el('li', { text: value === null ? unlimited : `Até ${value} ${value === 1 ? one : many}` }));
+  }
+  for (const [feature, label] of FEATURE_ROWS) {
+    if (plan.features[feature]) items.push(el('li', { text: label }));
+    else if (key === 'free') items.push(el('li', { class: 'off', text: label }));
+  }
+
+  const children = [el('h3', { text: plan.name }), price];
+  if (yearly) {
+    children.push(el('p', { class: 'small dim', text: `Equivale a ${formatBRL(Math.round(cents / 12))} por mês.` }));
+  }
+  children.push(el('ul', {}, items));
+  return el('div', { class: `card plan${key === 'pro' ? ' highlight' : ''}` }, children);
+}
+
+function setupPlans(site) {
+  const config = site.plans;
+  const list = byId('planos-lista');
+  const toggle = byId('ciclo');
+  let cycle = 'monthly';
+
+  const render = () => {
+    list.replaceChildren(...['free', 'pro', 'farm'].map((key) => planCard(key, config.plans[key], cycle)));
+    for (const button of toggle.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.ciclo === cycle));
+    }
+  };
+  for (const button of toggle.querySelectorAll('button')) {
+    button.addEventListener('click', () => {
+      cycle = button.dataset.ciclo;
+      render();
+    });
+  }
+  const yearlyButton = toggle.querySelector('[data-ciclo="yearly"]');
+  if (config.yearlyHighlight) yearlyButton.textContent = `Anual (${config.yearlyHighlight})`;
+  toggle.hidden = false;
+  byId('planos-resumo').textContent =
+    `Comece grátis. Ao entrar com sua conta Google, você ganha ${config.trialDays} dias com tudo do plano Pro liberado, sem informar pagamento.`;
+  render();
+}
+
+/* ---------- Exemplo do topo ---------- */
+
+function setupExample(site) {
+  const preset = site.channelPresets.find((p) => p.key === 'shopee') ?? site.channelPresets[0];
+  const printer = site.printerPresets[0];
+  if (!preset || !printer) return;
+  const { cost, suggested, result } = compute({
+    ...EXAMPLE,
+    machineLifespanHours: printer.lifespanHours,
+    machinePowerWatts: printer.avgPowerWatts,
+    machineMaintenanceCentsPerHour: printer.maintenanceCentsPerHour,
+    failureBp: site.defaults.defaultFailureBp,
+    laborCentsPerHour: site.defaults.laborCentsPerHour,
+    energyCentsPerKwh: site.defaults.energyCentsPerKwh,
+    fees: feesFromPreset(preset),
+    marginBp: site.defaults.targetMarginBp,
+    priceCents: null,
+  });
+  if (!suggested.ok || !result) return;
+  byId('exemplo-canal').textContent = preset.name;
+  byId('exemplo-descricao').textContent =
+    `Peça de ${EXAMPLE.filamentMg / 1000} g, 3 h 20 min de impressão, margem de ${site.defaults.targetMarginBp / 100}%.`;
+  byId('exemplo-preco').textContent = formatBRL(result.priceCents);
+  renderBreakdown(byId('exemplo-barra'), byId('exemplo-legenda'), cost, result);
+  byId('exemplo').hidden = false;
+}
+
+async function main() {
+  const site = await loadSiteData();
+  setupPlans(site);
+  setupExample(site);
+  await setupDownload(site);
+}
+
+main().catch(() => {
+  // Sem os dados, a página continua útil: o botão de download leva às versões publicadas.
+});

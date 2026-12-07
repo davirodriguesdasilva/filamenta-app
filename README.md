@@ -1,0 +1,165 @@
+# Filamenta
+
+Gestão para fazendas de impressão 3D: custo real e lucro por peça em cada canal de venda, carretéis, fila de impressão, estoque e pedidos. App para Windows, com os dados guardados no computador de quem usa.
+
+**Baixar:** <https://davirodriguesdasilva.github.io/filamenta-app/> (ou direto em [Releases](https://github.com/davirodriguesdasilva/filamenta-app/releases/latest)).
+
+Este repositório é a parte pública do projeto. O código do app fica em outro repositório, privado.
+
+| Pasta | O que é |
+| --- | --- |
+| `site/` | Página de download e calculadora gratuita de preço. Publicada no GitHub Pages. |
+| `licenses/` | Um arquivo `<hash>.json` por assinante e o `revoked.json`. Publicada em `/licenses/`, é o que o app consulta. |
+| `license-cli/` | Ferramenta de linha de comando que emite, confere, publica, revoga e sincroniza licenças. |
+| `config/` | Cópia da configuração pública do app (planos, IDs dos planos no Mercado Pago, chave **pública** das licenças). |
+| `.github/workflows/` | `licenses.yml` (sincronização a cada 2 horas), `pages.yml` (publicação) e `ci.yml` (testes). |
+| Releases | Instaladores e arquivos de atualização automática, publicados pelo repositório do app. |
+
+## Como as licenças funcionam
+
+Não existe servidor. Cada licença é um token assinado com Ed25519:
+
+```
+token = base64url(payload JSON) + "." + base64url(assinatura)
+```
+
+O payload leva o e-mail do pagador, o plano (`pro` ou `farm`), a validade e um identificador. O app traz embutida a chave **pública** e confere a assinatura sozinho.
+
+O arquivo de cada cliente se chama `sha256(e-mail + ":" + sal público).json`. Assim a pasta publicada não mostra e-mails. O hash dificulta, mas não impede, que alguém teste se um e-mail específico é cliente; isso é um limite assumido do projeto.
+
+A chave **privada** nunca entra em repositório nenhum. Ela existe em dois lugares: nos _Secrets_ deste repositório (`LICENSE_PRIVATE_KEY`) e no cofre de senhas do dono.
+
+## Preparação (uma vez só, feita pelo dono)
+
+Pré-requisitos: [Node.js](https://nodejs.org) 22 ou mais novo e o [GitHub CLI](https://cli.github.com) autenticado (`gh auth login`).
+
+### 1. Compilar a ferramenta
+
+```powershell
+cd license-cli
+npm ci
+npm run build
+```
+
+### 2. Gerar o par de chaves
+
+```powershell
+node dist/cli.js keygen --github-secret davirodriguesdasilva/filamenta-app --private-out "$env:USERPROFILE\filamenta-chave-privada.txt"
+```
+
+O comando:
+
+- grava a chave privada direto no _Secret_ `LICENSE_PRIVATE_KEY`, sem mostrá-la na tela;
+- grava uma cópia no arquivo indicado, **fora do repositório**: copie o conteúdo para o seu cofre de senhas e apague o arquivo;
+- mostra a chave **pública**.
+
+Cole a chave pública em `licensePublicKey`, no `config/app.json` do repositório do app, rode `npm run sync:public` lá e faça commit nos dois repositórios. A partir da versão seguinte do app, as licenças passam a ser aceitas.
+
+Se a chave privada vazar ou se perder, é preciso gerar outro par e publicar uma versão nova do app: licenças assinadas com a chave antiga deixam de valer nessa versão.
+
+### 3. Criar os planos de assinatura no Mercado Pago
+
+Crie os quatro planos (Pro mensal, Pro anual, Farm mensal, Farm anual) no Mercado Pago. Para cada um, anote o ID do plano e o link de assinatura e preencha em `config/plans.json` do repositório do app:
+
+```json
+"checkout": {
+  "monthly": { "url": "https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=…", "mpPlanId": "…" },
+  "yearly":  { "url": "…", "mpPlanId": "…" }
+}
+```
+
+Depois rode `npm run sync:public` no repositório do app e faça commit nos dois.
+
+### 4. Gravar o token de acesso do Mercado Pago
+
+```powershell
+gh secret set MP_ACCESS_TOKEN --repo davirodriguesdasilva/filamenta-app
+```
+
+O `gh` pede o valor na hora. Não cole o token em chat, e-mail ou arquivo do repositório.
+
+### 5. Validar a sincronização antes de confiar nela
+
+A integração foi escrita a partir da documentação pública do Mercado Pago e testada com respostas simuladas. **Ela ainda não foi executada contra a API real.** Antes de vender, confira com credenciais de teste:
+
+```powershell
+$env:LICENSE_PRIVATE_KEY = "<chave privada, do seu cofre>"
+$env:MP_ACCESS_TOKEN = "<token de TESTE do Mercado Pago>"
+node dist/cli.js sync --dry-run
+```
+
+O `--dry-run` consulta tudo e não grava nada. Com uma assinatura de teste autorizada, o resultado esperado é `assinaturas ativas: 1` e `licenças novas: 1`. Pontos que a documentação não deixa claros e que este teste confirma:
+
+| Ponto | O que o código assume | Sintoma se estiver errado |
+| --- | --- | --- |
+| Status da assinatura ativa | `authorized` | `assinaturas ativas: 0` mesmo com assinante |
+| Paginação da busca | `offset` e `limit`, lendo `paging.total` | Só a primeira página é lida (o código para sem repetir nem entrar em laço) |
+| E-mail do pagador | `payer_email` na busca ou no detalhe da assinatura; se não vier, o pagador de um pagamento aprovado | `assinaturas incompletas` maior que zero |
+| Data da próxima cobrança | `next_payment_date` | `assinaturas incompletas` maior que zero |
+
+Se algo não bater, o ajuste fica todo em `license-cli/src/mercadopago.ts`.
+
+### 6. Ligar o GitHub Pages
+
+Em _Settings → Pages_, escolha **GitHub Actions** como origem. O `pages.yml` publica `site/` na raiz e `licenses/` em `/licenses/`.
+
+## Rotina automática
+
+O workflow **Licenças** roda a cada 2 horas e também pode ser iniciado à mão (_Actions → Licenças → Run workflow_, com a opção de simular). A cada execução, o `sync`:
+
+1. consulta as assinaturas de cada plano no Mercado Pago, percorrendo todas as páginas;
+2. considera ativas as que estão com status autorizado;
+3. emite o token com validade = data da próxima cobrança + 3 dias;
+4. grava `licenses/<hash>.json` só quando algo mudou, faz commit e publica no Pages.
+
+Regras que o código garante e os testes cobrem:
+
+- **Idempotente:** rodar duas vezes seguidas não gera commit novo.
+- **Falha segura:** tudo é consultado antes de gravar. Qualquer erro do Mercado Pago encerra a execução com falha visível no Actions e nenhum arquivo é alterado.
+- **Sem dados sensíveis no log:** a saída só tem contagens. E-mails, tokens e chaves nunca são impressos.
+- Assinatura cancelada ou pausada deixa de ser renovada: a licença vence sozinha no fim do período pago.
+- Licença revogada não é reemitida.
+- Cortesia emitida à mão é mantida enquanto cobrir mais do que a assinatura do mesmo e-mail.
+
+Enquanto os dois segredos não existirem, o workflow termina com um aviso e não faz nada. Se a execução encontrar zero assinaturas ativas, ela registra um aviso: pode ser verdade ou sinal de que a API mudou.
+
+O GitHub desliga workflows agendados de repositórios públicos depois de 60 dias sem atividade. O último passo do workflow reativa o próprio agendamento pela API a cada execução. Esse passo ainda não foi observado em um período longo sem commits: se um dia o agendamento aparecer desligado em _Actions_, basta clicar em _Enable workflow_.
+
+## Operações manuais
+
+Todos os comandos rodam dentro de `license-cli/`, depois de `npm run build`. Os que assinam licenças leem a chave de `LICENSE_PRIVATE_KEY` (variável de ambiente), nunca de argumento.
+
+```powershell
+# Cortesia ou testador: emite e já grava o arquivo em licenses/
+node dist/cli.js publish --email cliente@example.com --plan pro --days 30 --source cortesia
+
+# Só emitir o token, sem publicar
+node dist/cli.js issue --email cliente@example.com --plan farm --days 365
+
+# Conferir um token
+node dist/cli.js verify <token>
+
+# Estorno ou contestação: revogar pelo identificador (aparece no verify)
+node dist/cli.js revoke --license-id <id>
+```
+
+Depois de `publish` ou `revoke`, faça commit e push: o Pages publica em seguida e o app enxerga a mudança na próxima consulta.
+
+## Desenvolvimento
+
+```powershell
+cd license-cli
+npm ci
+npm test              # testes com Mercado Pago simulado
+npm run test:coverage # cobertura (mínimo de 90% nas linhas)
+```
+
+Para ver o site como ele é publicado:
+
+```powershell
+node scripts/serve-site.mjs
+```
+
+Arquivos gerados a partir do repositório do app (não edite aqui): `config/*.json`, `license-cli/src/vendor/license-format.ts`, `site/data/site.json`, `site/assets/cost-engine.js` e `site/assets/icone.svg`. A calculadora do site usa o mesmo motor de custo do app.
+
+O Mercado Pago fica atrás da interface `PaymentProvider` (`license-cli/src/provider.ts`): trocar de provedor é escrever outra classe que a implemente.

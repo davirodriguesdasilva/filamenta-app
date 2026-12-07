@@ -1,0 +1,364 @@
+{
+  "_gerado": "ARQUIVO GERADO por scripts/sync-public-repo.mjs no repositório do app. Não edite aqui.",
+  "appName": "Filamenta",
+  "appVersion": "0.1.0",
+  "githubOwner": "davirodriguesdasilva",
+  "publicRepo": "filamenta-app",
+  "plans": {
+    "trialDays": 14,
+    "graceDays": 7,
+    "checkoutPollMinutes": 5,
+    "checkoutPollHours": 3,
+    "yearlyHighlight": "3 meses grátis",
+    "manageSubscriptionUrl": "https://www.mercadopago.com.br/subscriptions",
+    "plans": {
+      "free": {
+        "name": "Grátis",
+        "priceMonthlyCents": 0,
+        "priceYearlyCents": null,
+        "limits": {
+          "printers": 1,
+          "products": 5,
+          "activeSpools": 3,
+          "ordersPerMonth": 10,
+          "channels": 1
+        },
+        "features": {
+          "sliceImport": true,
+          "spreadsheetImport": false,
+          "whatToPrint": false,
+          "reports": false,
+          "driveBackup": false,
+          "manualExport": true,
+          "qrLabelsAndQuotes": false
+        }
+      },
+      "pro": {
+        "name": "Pro",
+        "priceMonthlyCents": 1990,
+        "priceYearlyCents": 17900,
+        "limits": {
+          "printers": 10,
+          "products": null,
+          "activeSpools": null,
+          "ordersPerMonth": null,
+          "channels": null
+        },
+        "features": {
+          "sliceImport": true,
+          "spreadsheetImport": true,
+          "whatToPrint": true,
+          "reports": true,
+          "driveBackup": true,
+          "manualExport": true,
+          "qrLabelsAndQuotes": false
+        },
+        "checkout": {
+          "monthly": {
+            "url": "",
+            "mpPlanId": ""
+          },
+          "yearly": {
+            "url": "",
+            "mpPlanId": ""
+          }
+        }
+      },
+      "farm": {
+        "name": "Farm",
+        "priceMonthlyCents": 3990,
+        "priceYearlyCents": 35900,
+        "limits": {
+          "printers": null,
+          "products": null,
+          "activeSpools": null,
+          "ordersPerMonth": null,
+          "channels": null
+        },
+        "features": {
+          "sliceImport": true,
+          "spreadsheetImport": true,
+          "whatToPrint": true,
+          "reports": true,
+          "driveBackup": true,
+          "manualExport": true,
+          "qrLabelsAndQuotes": true
+        },
+        "checkout": {
+          "monthly": {
+            "url": "",
+            "mpPlanId": ""
+          },
+          "yearly": {
+            "url": "",
+            "mpPlanId": ""
+          }
+        }
+      }
+    }
+  },
+  "channelPresets": [
+    {
+      "key": "shopee",
+      "name": "Shopee",
+      "commissionBp": 2000,
+      "fixedFeeCents": 450,
+      "avgShippingCents": 0,
+      "adsBp": 0,
+      "taxBp": 0,
+      "tiers": [
+        {
+          "maxPriceCents": 7999,
+          "commissionBp": 2000,
+          "fixedFeeCents": 450
+        },
+        {
+          "maxPriceCents": 9999,
+          "commissionBp": 1400,
+          "fixedFeeCents": 1600
+        },
+        {
+          "maxPriceCents": 19999,
+          "commissionBp": 1400,
+          "fixedFeeCents": 2000
+        },
+        {
+          "maxPriceCents": null,
+          "commissionBp": 1400,
+          "fixedFeeCents": 2600
+        }
+      ],
+      "notes": "Comissão por faixa de preço do item, conforme a Política de Comissão para vendedores CNPJ e CPF (última atualização da página: 01/10/2026). A comissão já inclui a taxa de transação. Vendedores CPF com mais de 450 pedidos em 90 dias pagam R$ 3 a mais por item: some à taxa fixa se for o seu caso. Itens abaixo de R$ 9 (CNPJ) ou R$ 12 (CPF) têm regra própria de taxa por item.",
+      "verificado_em": "2026-12-07",
+      "sourceUrl": "https://seller.shopee.com.br/edu/article/26839"
+    },
+    {
+      "key": "mercado-livre-classico",
+      "name": "Mercado Livre (Clássico)",
+      "commissionBp": 1400,
+      "fixedFeeCents": 0,
+      "avgShippingCents": 0,
+      "adsBp": 0,
+      "taxBp": 0,
+      "tiers": [],
+      "notes": "A tarifa de venda do anúncio Clássico varia de 10% a 14% conforme a categoria; este modelo usa o teto (14%). Ajuste para a porcentagem exata da sua categoria. Custos de envio e demais custos por venda dependem do seu perfil: confira em 'Ver todos meus custos' no Mercado Livre e preencha a taxa fixa e o frete.",
+      "verificado_em": "2026-12-07",
+      "sourceUrl": "https://www.mercadolivre.com.br/ajuda/870"
+    },
+    {
+      "key": "mercado-livre-premium",
+      "name": "Mercado Livre (Premium)",
+      "commissionBp": 1900,
+      "fixedFeeCents": 0,
+      "avgShippingCents": 0,
+      "adsBp": 0,
+      "taxBp": 0,
+      "tiers": [],
+      "notes": "A tarifa de venda do anúncio Premium varia de 15% a 19% conforme a categoria; este modelo usa o teto (19%). Ajuste para a porcentagem exata da sua categoria. Custos de envio e demais custos por venda dependem do seu perfil: confira em 'Ver todos meus custos' no Mercado Livre e preencha a taxa fixa e o frete.",
+      "verificado_em": "2026-12-07",
+      "sourceUrl": "https://www.mercadolivre.com.br/ajuda/870"
+    },
+    {
+      "key": "venda-direta",
+      "name": "Venda direta",
+      "commissionBp": 0,
+      "fixedFeeCents": 0,
+      "avgShippingCents": 0,
+      "adsBp": 0,
+      "taxBp": 0,
+      "tiers": [],
+      "notes": "Instagram, WhatsApp, feira ou balcão. Sem taxa de marketplace. Se você recebe por maquininha ou link de pagamento, informe a taxa do seu meio de pagamento na comissão.",
+      "verificado_em": null,
+      "sourceUrl": ""
+    },
+    {
+      "key": "loja-propria",
+      "name": "Loja própria",
+      "commissionBp": 0,
+      "fixedFeeCents": 0,
+      "avgShippingCents": 0,
+      "adsBp": 0,
+      "taxBp": 0,
+      "tiers": [],
+      "notes": "Site próprio. Informe na comissão a taxa do seu gateway de pagamento e, em anúncios, o quanto você costuma investir sobre a venda.",
+      "verificado_em": null,
+      "sourceUrl": ""
+    }
+  ],
+  "printerPresets": [
+    {
+      "key": "bambu-a1-mini",
+      "brand": "Bambu Lab",
+      "model": "A1 mini",
+      "avgPowerWatts": 80,
+      "lifespanHours": 6000,
+      "maintenanceCentsPerHour": 15
+    },
+    {
+      "key": "bambu-a1",
+      "brand": "Bambu Lab",
+      "model": "A1",
+      "avgPowerWatts": 110,
+      "lifespanHours": 6000,
+      "maintenanceCentsPerHour": 15
+    },
+    {
+      "key": "bambu-p1p",
+      "brand": "Bambu Lab",
+      "model": "P1P",
+      "avgPowerWatts": 110,
+      "lifespanHours": 8000,
+      "maintenanceCentsPerHour": 20
+    },
+    {
+      "key": "bambu-p1s",
+      "brand": "Bambu Lab",
+      "model": "P1S",
+      "avgPowerWatts": 110,
+      "lifespanHours": 8000,
+      "maintenanceCentsPerHour": 20
+    },
+    {
+      "key": "bambu-p2s",
+      "brand": "Bambu Lab",
+      "model": "P2S",
+      "avgPowerWatts": 120,
+      "lifespanHours": 8000,
+      "maintenanceCentsPerHour": 20
+    },
+    {
+      "key": "bambu-x1c",
+      "brand": "Bambu Lab",
+      "model": "X1 Carbon",
+      "avgPowerWatts": 120,
+      "lifespanHours": 8000,
+      "maintenanceCentsPerHour": 25
+    },
+    {
+      "key": "bambu-h2d",
+      "brand": "Bambu Lab",
+      "model": "H2D",
+      "avgPowerWatts": 200,
+      "lifespanHours": 8000,
+      "maintenanceCentsPerHour": 35
+    },
+    {
+      "key": "creality-ender3-v3-se",
+      "brand": "Creality",
+      "model": "Ender-3 V3 SE",
+      "avgPowerWatts": 110,
+      "lifespanHours": 5000,
+      "maintenanceCentsPerHour": 15
+    },
+    {
+      "key": "creality-ender3-v3-ke",
+      "brand": "Creality",
+      "model": "Ender-3 V3 KE",
+      "avgPowerWatts": 120,
+      "lifespanHours": 5000,
+      "maintenanceCentsPerHour": 15
+    },
+    {
+      "key": "creality-k1",
+      "brand": "Creality",
+      "model": "K1 / K1C",
+      "avgPowerWatts": 150,
+      "lifespanHours": 6000,
+      "maintenanceCentsPerHour": 20
+    },
+    {
+      "key": "creality-k1-max",
+      "brand": "Creality",
+      "model": "K1 Max",
+      "avgPowerWatts": 200,
+      "lifespanHours": 6000,
+      "maintenanceCentsPerHour": 25
+    },
+    {
+      "key": "creality-k2-plus",
+      "brand": "Creality",
+      "model": "K2 Plus",
+      "avgPowerWatts": 250,
+      "lifespanHours": 6000,
+      "maintenanceCentsPerHour": 30
+    },
+    {
+      "key": "elegoo-neptune-4",
+      "brand": "Elegoo",
+      "model": "Neptune 4 / 4 Pro",
+      "avgPowerWatts": 130,
+      "lifespanHours": 5000,
+      "maintenanceCentsPerHour": 15
+    },
+    {
+      "key": "elegoo-neptune-4-plus",
+      "brand": "Elegoo",
+      "model": "Neptune 4 Plus / Max",
+      "avgPowerWatts": 180,
+      "lifespanHours": 5000,
+      "maintenanceCentsPerHour": 20
+    },
+    {
+      "key": "elegoo-centauri-carbon",
+      "brand": "Elegoo",
+      "model": "Centauri Carbon",
+      "avgPowerWatts": 150,
+      "lifespanHours": 6000,
+      "maintenanceCentsPerHour": 20
+    },
+    {
+      "key": "prusa-mk4s",
+      "brand": "Prusa",
+      "model": "MK4S",
+      "avgPowerWatts": 90,
+      "lifespanHours": 10000,
+      "maintenanceCentsPerHour": 20
+    },
+    {
+      "key": "prusa-core-one",
+      "brand": "Prusa",
+      "model": "CORE One",
+      "avgPowerWatts": 110,
+      "lifespanHours": 10000,
+      "maintenanceCentsPerHour": 20
+    },
+    {
+      "key": "prusa-mini",
+      "brand": "Prusa",
+      "model": "MINI+",
+      "avgPowerWatts": 70,
+      "lifespanHours": 8000,
+      "maintenanceCentsPerHour": 15
+    },
+    {
+      "key": "sovol-sv08",
+      "brand": "Sovol",
+      "model": "SV08",
+      "avgPowerWatts": 200,
+      "lifespanHours": 6000,
+      "maintenanceCentsPerHour": 20
+    },
+    {
+      "key": "voron-24",
+      "brand": "Voron (Klipper)",
+      "model": "2.4",
+      "avgPowerWatts": 160,
+      "lifespanHours": 8000,
+      "maintenanceCentsPerHour": 25
+    },
+    {
+      "key": "voron-trident",
+      "brand": "Voron (Klipper)",
+      "model": "Trident",
+      "avgPowerWatts": 150,
+      "lifespanHours": 8000,
+      "maintenanceCentsPerHour": 25
+    }
+  ],
+  "defaults": {
+    "energyCentsPerKwh": 95,
+    "laborCentsPerHour": 2000,
+    "defaultFailureBp": 500,
+    "targetMarginBp": 3000
+  }
+}

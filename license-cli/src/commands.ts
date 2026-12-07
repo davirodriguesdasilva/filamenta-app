@@ -1,0 +1,326 @@
+/**
+ * Comandos do license-cli. Cada comando recebe as dependências por parâmetro (ambiente,
+ * armazenamento, saída), o que permite testá-los sem tocar em disco, rede ou segredos reais.
+ */
+import { createPublicKey, randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { MercadoPagoProvider } from './mercadopago.js';
+import type { PaymentProvider } from './provider.js';
+import { ReadOnlyStore, type LicenseStore } from './store.js';
+import { runSync, type PlanBinding, type SyncReport } from './sync.js';
+import {
+  LICENSE_VERSION,
+  generateLicenseKeyPair,
+  licenseFileHash,
+  loadPrivateKey,
+  normalizeEmail,
+  signLicense,
+  verifyLicense,
+  type LicensePayload,
+  type LicensePlan,
+} from './vendor/license-format.js';
+
+/** Dias somados à data da próxima cobrança (seção 12.3 da especificação). */
+export const SYNC_EXTRA_DAYS = 3;
+
+export interface CommandContext {
+  env: Record<string, string | undefined>;
+  store: LicenseStore;
+  publicSalt: string;
+  /** Chave pública configurada em config/app.json ('' se ainda não houver). */
+  publicKey: string;
+  bindings: PlanBinding[];
+  now: () => Date;
+  out: (line: string) => void;
+  /** Provedor de pagamentos; por padrão o Mercado Pago com MP_ACCESS_TOKEN. */
+  provider?: PaymentProvider;
+}
+
+export class UsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UsageError';
+  }
+}
+
+export type Flags = Record<string, string | true>;
+
+/** Separa "--chave valor" e "--chave=valor" dos argumentos posicionais. */
+export function parseArgs(argv: ReadonlyArray<string>): { positional: string[]; flags: Flags } {
+  const positional: string[] = [];
+  const flags: Flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (!arg.startsWith('--')) {
+      positional.push(arg);
+      continue;
+    }
+    const eq = arg.indexOf('=');
+    if (eq > 0) {
+      flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+      continue;
+    }
+    const next = argv[i + 1];
+    if (next !== undefined && !next.startsWith('--')) {
+      flags[arg.slice(2)] = next;
+      i += 1;
+    } else {
+      flags[arg.slice(2)] = true;
+    }
+  }
+  return { positional, flags };
+}
+
+function need(flags: Flags, name: string): string {
+  const value = flags[name];
+  if (typeof value !== 'string' || value.trim() === '') throw new UsageError(`Informe --${name}.`);
+  return value.trim();
+}
+
+function privateKeyFrom(env: CommandContext['env']): string {
+  const key = env['LICENSE_PRIVATE_KEY'];
+  if (!key || key.trim() === '') {
+    throw new UsageError('Defina a variável de ambiente LICENSE_PRIVATE_KEY (a chave nunca é passada por argumento).');
+  }
+  return key.trim();
+}
+
+/** "cliente@example.com" → "c***@example.com": o suficiente para o dono reconhecer. */
+export function maskEmail(email: string): string {
+  const at = email.indexOf('@');
+  if (at <= 0) return '***';
+  return `${email[0]}***${email.slice(at)}`;
+}
+
+function parsePlan(value: string): LicensePlan {
+  if (value === 'pro' || value === 'farm') return value;
+  throw new UsageError('O plano deve ser "pro" ou "farm".');
+}
+
+function parseDays(value: string): number {
+  const days = Number(value);
+  if (!Number.isInteger(days) || days < 1 || days > 3660) {
+    throw new UsageError('--days deve ser um número inteiro de dias (1 a 3660).');
+  }
+  return days;
+}
+
+function buildPayload(ctx: CommandContext, flags: Flags): LicensePayload {
+  const email = normalizeEmail(need(flags, 'email'));
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new UsageError('E-mail inválido.');
+  const now = ctx.now();
+  return {
+    v: LICENSE_VERSION,
+    licenseId: randomUUID(),
+    email,
+    plan: parsePlan(need(flags, 'plan')),
+    issuedAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + parseDays(need(flags, 'days')) * 86_400_000).toISOString(),
+    source: typeof flags['source'] === 'string' ? flags['source'] : 'manual',
+  };
+}
+
+/* ---------- keygen ---------- */
+
+export interface KeygenDeps {
+  /** Envia um segredo para o GitHub sem passá-lo por argumento nem pela tela. */
+  setGithubSecret: (repo: string, name: string, value: string) => void;
+  writeFile: (path: string, content: string) => void;
+}
+
+export const defaultKeygenDeps: KeygenDeps = {
+  setGithubSecret(repo, name, value) {
+    // O valor vai pela entrada padrão do `gh`: não aparece em argumentos, histórico ou logs.
+    const result = spawnSync('gh', ['secret', 'set', name, '--repo', repo], { input: value, encoding: 'utf8' });
+    if (result.error || result.status !== 0) {
+      throw new Error('Não foi possível gravar o segredo com o "gh". Confira se o GitHub CLI está instalado e autenticado.');
+    }
+  },
+  writeFile(path, content) {
+    // "wx": nunca sobrescreve um arquivo existente (uma chave antiga não é perdida por engano).
+    writeFileSync(path, content, { flag: 'wx', mode: 0o600 });
+  },
+};
+
+/**
+ * Gera o par de chaves. A chave PÚBLICA é sempre mostrada (vai para config/app.json do app).
+ * A chave PRIVADA só sai por um caminho escolhido pelo dono:
+ *   --github-secret dono/repositorio   grava direto nos Secrets do GitHub, sem exibir;
+ *   --private-out caminho              grava num arquivo fora do repositório (para o cofre de senhas);
+ *   --print-private                    mostra na tela (use só num terminal seu, nunca em CI).
+ */
+export function keygen(ctx: CommandContext, flags: Flags, deps: KeygenDeps = defaultKeygenDeps): void {
+  const repo = typeof flags['github-secret'] === 'string' ? flags['github-secret'] : null;
+  const outFile = typeof flags['private-out'] === 'string' ? flags['private-out'] : null;
+  const print = flags['print-private'] === true;
+  if (!repo && !outFile && !print) {
+    throw new UsageError(
+      'Escolha para onde vai a chave privada: --github-secret dono/repositorio, --private-out <arquivo fora do repositório> ou --print-private.',
+    );
+  }
+  if (print && ctx.env['CI']) throw new UsageError('--print-private não pode ser usado em CI: o log é público.');
+
+  const pair = generateLicenseKeyPair();
+  if (outFile) {
+    deps.writeFile(outFile, `${pair.privateKey}\n`);
+    ctx.out(`Chave privada gravada em: ${outFile}`);
+    ctx.out('Guarde o conteúdo no seu cofre de senhas e apague o arquivo.');
+  }
+  if (repo) {
+    deps.setGithubSecret(repo, 'LICENSE_PRIVATE_KEY', pair.privateKey);
+    ctx.out(`Segredo LICENSE_PRIVATE_KEY gravado em ${repo}.`);
+  }
+  if (print) {
+    ctx.out('CHAVE PRIVADA (não compartilhe, não grave em repositório):');
+    ctx.out(pair.privateKey);
+  }
+  ctx.out('Chave pública (cole em "licensePublicKey" no config/app.json do app):');
+  ctx.out(pair.publicKey);
+}
+
+/* ---------- issue / publish / verify / revoke ---------- */
+
+/** Emite um token avulso e o mostra (cortesias e testadores). */
+export function issue(ctx: CommandContext, flags: Flags): string {
+  const token = signLicense(buildPayload(ctx, flags), privateKeyFrom(ctx.env));
+  ctx.out(token);
+  return token;
+}
+
+/**
+ * Grava ou atualiza o arquivo do e-mail em `licenses/`. Com --token publica um token já
+ * emitido; sem ele, emite um novo com --email, --plan e --days.
+ */
+export function publish(ctx: CommandContext, flags: Flags): string {
+  if (ctx.publicSalt.trim() === '') throw new UsageError('Sal público não configurado em config/app.json.');
+  let token: string;
+  let email: string;
+  if (typeof flags['token'] === 'string') {
+    const publicKey = publicKeyFor(ctx);
+    const result = verifyLicense(flags['token'], publicKey);
+    if (!result.ok) throw new UsageError(`Token inválido (${result.reason}).`);
+    token = flags['token'].trim();
+    email = result.payload.email;
+  } else {
+    const payload = buildPayload(ctx, flags);
+    token = signLicense(payload, privateKeyFrom(ctx.env));
+    email = payload.email;
+  }
+  const hash = licenseFileHash(email, ctx.publicSalt);
+  ctx.store.write(hash, { v: LICENSE_VERSION, token });
+  ctx.out(`Licença publicada em licenses/${hash}.json (${maskEmail(email)}).`);
+  ctx.out('Faça commit e push para o GitHub Pages publicar.');
+  return hash;
+}
+
+/** Chave pública para conferir tokens: a configurada no app ou a derivada da chave privada. */
+function publicKeyFor(ctx: CommandContext): string {
+  const fromEnv = ctx.env['LICENSE_PUBLIC_KEY']?.trim();
+  if (fromEnv) return fromEnv;
+  if (ctx.publicKey.trim() !== '') return ctx.publicKey.trim();
+  const privateKey = ctx.env['LICENSE_PRIVATE_KEY']?.trim();
+  if (privateKey) {
+    return createPublicKey(loadPrivateKey(privateKey)).export({ format: 'der', type: 'spki' }).toString('base64');
+  }
+  throw new UsageError('Sem chave pública: preencha "licensePublicKey" em config/app.json ou defina LICENSE_PUBLIC_KEY.');
+}
+
+export function verify(ctx: CommandContext, token: string | undefined): boolean {
+  if (!token) throw new UsageError('Uso: verify <token>');
+  const result = verifyLicense(token, publicKeyFor(ctx));
+  if (!result.ok) {
+    ctx.out(`INVÁLIDA: ${result.reason}`);
+    return false;
+  }
+  const { payload } = result;
+  const revoked = ctx.store.readRevoked().includes(payload.licenseId);
+  const expired = Date.parse(payload.expiresAt) < ctx.now().getTime();
+  ctx.out(revoked ? 'REVOGADA' : expired ? 'VENCIDA (assinatura confere)' : 'VÁLIDA');
+  ctx.out(`  licença:  ${payload.licenseId}`);
+  ctx.out(`  plano:    ${payload.plan}`);
+  ctx.out(`  e-mail:   ${maskEmail(payload.email)}`);
+  ctx.out(`  emitida:  ${payload.issuedAt}`);
+  ctx.out(`  validade: ${payload.expiresAt}`);
+  ctx.out(`  origem:   ${payload.source}`);
+  return !revoked && !expired;
+}
+
+export function revoke(ctx: CommandContext, flags: Flags): boolean {
+  const id = need(flags, 'license-id');
+  const added = ctx.store.addRevoked(id);
+  ctx.out(added ? `Licença ${id} incluída em licenses/revoked.json.` : `A licença ${id} já estava revogada.`);
+  if (added) ctx.out('Faça commit e push para o GitHub Pages publicar.');
+  return added;
+}
+
+/* ---------- sync ---------- */
+
+export function formatReport(report: SyncReport): string[] {
+  return [
+    `planos consultados:        ${report.plansChecked}`,
+    `assinaturas ativas:        ${report.activeSubscriptions}`,
+    `licenças novas:            ${report.issued}`,
+    `licenças renovadas:        ${report.renewed}`,
+    `sem mudança:               ${report.unchanged}`,
+    `assinaturas incompletas:   ${report.incomplete}`,
+    `bloqueadas por revogação:  ${report.blockedByRevocation}`,
+  ];
+}
+
+export async function sync(ctx: CommandContext, flags: Flags): Promise<SyncReport | null> {
+  if (ctx.bindings.length === 0) {
+    ctx.out('Nenhum ID de plano do Mercado Pago em config/plans.json. Nada a sincronizar.');
+    return null;
+  }
+  const privateKey = privateKeyFrom(ctx.env);
+  const provider =
+    ctx.provider ??
+    new MercadoPagoProvider({
+      accessToken: (() => {
+        const token = ctx.env['MP_ACCESS_TOKEN'];
+        if (!token || token.trim() === '') throw new UsageError('Defina a variável de ambiente MP_ACCESS_TOKEN.');
+        return token;
+      })(),
+    });
+  const dryRun = flags['dry-run'] === true;
+  const store = dryRun ? new ReadOnlyStore(ctx.store) : ctx.store;
+  const report = await runSync({
+    provider,
+    store,
+    privateKey,
+    publicSalt: ctx.publicSalt,
+    bindings: ctx.bindings,
+    now: ctx.now,
+    extraDays: SYNC_EXTRA_DAYS,
+    newLicenseId: randomUUID,
+  });
+  if (dryRun) ctx.out('Simulação (--dry-run): nenhum arquivo foi gravado.');
+  for (const line of formatReport(report)) ctx.out(line);
+  if (report.activeSubscriptions === 0) {
+    // Zero pode ser verdade (ninguém assinou ainda) ou sinal de que a API mudou. Como nenhuma
+    // licença é renovada nesse caso, o aviso fica visível no resumo da execução.
+    const warning = 'Nenhuma assinatura ativa encontrada. Se há assinantes, confira os IDs dos planos e a API.';
+    ctx.out(ctx.env['GITHUB_ACTIONS'] ? `::warning::${warning}` : `Aviso: ${warning}`);
+  }
+  return report;
+}
+
+export const HELP = `license-cli — licenças do Filamenta
+
+Comandos:
+  keygen  --github-secret dono/repo | --private-out <arquivo> | --print-private
+          Gera o par de chaves Ed25519. A chave privada nunca é gravada no repositório.
+  issue   --email <e-mail> --plan pro|farm --days <n> [--source cortesia]
+          Emite um token avulso e mostra na tela.
+  verify  <token>
+          Confere assinatura, validade e revogação de um token.
+  publish --email <e-mail> --plan pro|farm --days <n>   (ou --token <token>)
+          Grava ou atualiza o arquivo do e-mail em licenses/.
+  revoke  --license-id <id>
+          Inclui a licença em licenses/revoked.json.
+  sync    [--dry-run]
+          Consulta o Mercado Pago e emite ou renova as licenças em lote.
+
+Variáveis de ambiente: LICENSE_PRIVATE_KEY (issue, publish, sync) e MP_ACCESS_TOKEN (sync).
+`;

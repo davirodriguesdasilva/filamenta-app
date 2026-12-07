@@ -1,0 +1,27 @@
+{
+  "name": "filamenta-license-cli",
+  "version": "1.0.0",
+  "description": "Emissão, publicação e sincronização das licenças do Filamenta",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "license-cli": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "cli": "node dist/cli.js"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "typescript": "~6.0.2",
+    "vitest": "^5.1.2"
+  }
+}

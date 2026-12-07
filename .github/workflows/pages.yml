@@ -1,0 +1,56 @@
+name: Site
+
+# Publica no GitHub Pages:
+#   site/      → raiz do site (download e calculadora)
+#   licenses/  → /licenses/ (arquivos de licença que o app consulta)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'licenses/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Publicar site e licenças
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      # "ref" pega a ponta do ramo, e não o commit que iniciou a execução: quando este
+      # workflow é chamado pelo de licenças, o commit novo acabou de ser enviado.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Montar a pasta publicada
+        run: |
+          mkdir -p _site/licenses
+          cp -R site/. _site/
+          cp licenses/*.json _site/licenses/
+          touch _site/.nojekyll
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+      - id: deploy
+        uses: actions/deploy-pages@v5

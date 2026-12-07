@@ -1,0 +1,118 @@
+name: Licenças
+
+# Consulta as assinaturas no Mercado Pago e emite ou renova as licenças (license-cli sync).
+# Os segredos LICENSE_PRIVATE_KEY e MP_ACCESS_TOKEN ficam só nos Secrets deste repositório.
+
+on:
+  schedule:
+    # A cada 2 horas, no minuto 17: o início da hora é o horário de maior fila no GitHub
+    # Actions, quando execuções agendadas atrasam ou são descartadas.
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Simular: consulta o Mercado Pago e mostra as contagens, sem gravar nada'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: licencas
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sincronizar licenças
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # commit dos arquivos de licença
+      actions: write # manter o agendamento ativo
+    outputs:
+      changed: ${{ steps.commit.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Conferir segredos
+        id: secrets
+        env:
+          LICENSE_PRIVATE_KEY: ${{ secrets.LICENSE_PRIVATE_KEY }}
+          MP_ACCESS_TOKEN: ${{ secrets.MP_ACCESS_TOKEN }}
+        run: |
+          if [ -z "$LICENSE_PRIVATE_KEY" ] || [ -z "$MP_ACCESS_TOKEN" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Segredos LICENSE_PRIVATE_KEY e MP_ACCESS_TOKEN ainda não configurados. Nada foi sincronizado."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v7
+        if: steps.secrets.outputs.ready == 'true'
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: license-cli/package-lock.json
+
+      - name: Instalar e compilar o license-cli
+        if: steps.secrets.outputs.ready == 'true'
+        working-directory: license-cli
+        run: |
+          npm ci
+          npm run build
+
+      # Falha segura: se o Mercado Pago responder com erro, o comando termina com erro antes
+      # de gravar qualquer arquivo, e os passos de commit abaixo não rodam.
+      - name: Sincronizar com o Mercado Pago
+        if: steps.secrets.outputs.ready == 'true'
+        working-directory: license-cli
+        env:
+          LICENSE_PRIVATE_KEY: ${{ secrets.LICENSE_PRIVATE_KEY }}
+          MP_ACCESS_TOKEN: ${{ secrets.MP_ACCESS_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            node dist/cli.js sync --dry-run
+          else
+            node dist/cli.js sync
+          fi
+
+      - name: Gravar as mudanças (só quando houver)
+        id: commit
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          git add licenses
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Nenhuma licença mudou: nada a gravar."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -m "Licenças: sincronização automática"
+          git push || { git pull --rebase && git push; }
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      # Em repositório público, o GitHub desliga workflows agendados depois de 60 dias sem
+      # atividade no repositório. Reativar o próprio workflow pela API mantém o agendamento
+      # vivo mesmo em meses sem nenhuma licença nova.
+      - name: Manter o agendamento ativo
+        if: always() && github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh api --silent -X PUT "repos/$REPO/actions/workflows/licenses.yml/enable"
+
+  # Commits feitos com o token do Actions não disparam outros workflows, então a publicação
+  # no Pages é chamada daqui.
+  publicar:
+    name: Publicar
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml

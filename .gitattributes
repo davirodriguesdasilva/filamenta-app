@@ -1,0 +1,5 @@
+# Fim de linha LF em todos os sistemas: os arquivos de licença não mudam de um computador para outro.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary

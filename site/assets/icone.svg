@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Filamenta">
+  <rect width="64" height="64" rx="14" fill="#101418"/>
+  <circle cx="32" cy="32" r="23" fill="#FF6B2C"/>
+  <circle cx="32" cy="32" r="16.5" fill="none" stroke="#101418" stroke-opacity=".28" stroke-width="2"/>
+  <circle cx="32" cy="32" r="10.5" fill="#101418"/>
+  <circle cx="32" cy="32" r="4" fill="#19C3D8"/>
+  <path d="M49 44c5 3 8 7 8 12" fill="none" stroke="#FF6B2C" stroke-width="4" stroke-linecap="round"/>
+</svg>

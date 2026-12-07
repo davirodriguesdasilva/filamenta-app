@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <title>Calculadora de preço para impressão 3D | Filamenta</title>
+    <meta
+      name="description"
+      content="Calculadora gratuita de preço para peças impressas em 3D: filamento, hora de máquina, energia, falhas, embalagem e taxas da Shopee e do Mercado Livre. Veja o preço sugerido e o lucro por venda."
+    />
+    <link rel="icon" href="assets/icone.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="assets/site.css" />
+  </head>
+  <body>
+    <a class="skip" href="#conteudo">Ir para o conteúdo</a>
+
+    <header class="top">
+      <div class="wrap">
+        <a class="brand" href="./"><img src="assets/icone.svg" alt="" width="32" height="32" />Filamenta</a>
+        <nav class="nav" aria-label="Seções">
+          <a href="./#instalar">Como instalar</a>
+          <a href="./#planos">Planos</a>
+          <a href="calculadora.html" aria-current="page">Calculadora grátis</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="conteudo">
+      <section>
+        <div class="wrap">
+          <div class="section-head">
+            <h1>Calculadora de preço para impressão 3D</h1>
+            <p>
+              Preencha com os números da sua peça e veja o custo, o preço sugerido e quanto sobra por venda. Os
+              valores que já aparecem são só um exemplo. Nada do que você digita sai do seu navegador.
+            </p>
+          </div>
+
+          <noscript><p class="notice">A calculadora precisa de JavaScript ligado no navegador.</p></noscript>
+
+          <form class="calc" id="calc" novalidate>
+            <div>
+              <fieldset>
+                <legend>A impressão</legend>
+                <div class="fields">
+                  <div class="field">
+                    <label for="peso">Filamento usado</label>
+                    <div class="input"><input id="peso" inputmode="decimal" autocomplete="off" /><span class="unit">g</span></div>
+                    <span class="hint">O total do fatiador, com suporte e purga.</span>
+                  </div>
+                  <div class="field">
+                    <label for="filamento">Preço do filamento</label>
+                    <div class="input">
+                      <span class="unit before">R$</span><input id="filamento" inputmode="decimal" autocomplete="off" /><span class="unit">/kg</span>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="horas">Tempo de impressão</label>
+                    <div class="input">
+                      <input id="horas" inputmode="numeric" autocomplete="off" aria-label="Horas de impressão" /><span class="unit">h</span>
+                      <input id="minutos" inputmode="numeric" autocomplete="off" aria-label="Minutos de impressão" /><span class="unit">min</span>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="unidades">Peças nessa impressão</label>
+                    <div class="input"><input id="unidades" inputmode="numeric" autocomplete="off" /></div>
+                    <span class="hint">O custo é dividido por elas.</span>
+                  </div>
+                </div>
+              </fieldset>
+
+              <fieldset>
+                <legend>A impressora</legend>
+                <div class="fields">
+                  <div class="field wide">
+                    <label for="impressora">Modelo</label>
+                    <div class="input"><select id="impressora"></select></div>
+                    <span class="hint">O modelo preenche potência, vida útil e manutenção com estimativas de partida. Ajuste para a sua máquina.</span>
+                  </div>
+                  <div class="field">
+                    <label for="maquina-preco">Preço de compra</label>
+                    <div class="input"><span class="unit before">R$</span><input id="maquina-preco" inputmode="decimal" autocomplete="off" /></div>
+                  </div>
+                  <div class="field">
+                    <label for="maquina-vida">Vida útil</label>
+                    <div class="input"><input id="maquina-vida" inputmode="numeric" autocomplete="off" /><span class="unit">h</span></div>
+                  </div>
+                  <div class="field">
+                    <label for="maquina-potencia">Potência média</label>
+                    <div class="input"><input id="maquina-potencia" inputmode="numeric" autocomplete="off" /><span class="unit">W</span></div>
+                  </div>
+                  <div class="field">
+                    <label for="maquina-manutencao">Manutenção</label>
+                    <div class="input">
+                      <span class="unit before">R$</span><input id="maquina-manutencao" inputmode="decimal" autocomplete="off" /><span class="unit">/h</span>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="energia">Energia elétrica</label>
+                    <div class="input">
+                      <span class="unit before">R$</span><input id="energia" inputmode="decimal" autocomplete="off" /><span class="unit">/kWh</span>
+                    </div>
+                    <span class="hint">Está na sua conta de luz.</span>
+                  </div>
+                </div>
+              </fieldset>
+
+              <fieldset>
+                <legend>Falhas, embalagem e acabamento</legend>
+                <div class="fields">
+                  <div class="field">
+                    <label for="falha">Taxa de falha</label>
+                    <div class="input"><input id="falha" inputmode="decimal" autocomplete="off" /><span class="unit">%</span></div>
+                    <span class="hint">De cada 100 peças, quantas você perde.</span>
+                  </div>
+                  <div class="field">
+                    <label for="extras">Embalagem e extras por peça</label>
+                    <div class="input"><span class="unit before">R$</span><input id="extras" inputmode="decimal" autocomplete="off" /></div>
+                  </div>
+                  <div class="field">
+                    <label for="acabamento">Acabamento por peça</label>
+                    <div class="input"><input id="acabamento" inputmode="numeric" autocomplete="off" /><span class="unit">min</span></div>
+                  </div>
+                  <div class="field">
+                    <label for="mao-de-obra">Sua hora de trabalho</label>
+                    <div class="input">
+                      <span class="unit before">R$</span><input id="mao-de-obra" inputmode="decimal" autocomplete="off" /><span class="unit">/h</span>
+                    </div>
+                  </div>
+                </div>
+              </fieldset>
+
+              <fieldset>
+                <legend>Onde você vende</legend>
+                <div class="fields">
+                  <div class="field wide">
+                    <label for="canal">Canal de venda</label>
+                    <div class="input"><select id="canal"></select></div>
+                  </div>
+                  <div class="field" data-campo-taxa>
+                    <label for="comissao">Comissão</label>
+                    <div class="input"><input id="comissao" inputmode="decimal" autocomplete="off" /><span class="unit">%</span></div>
+                  </div>
+                  <div class="field" data-campo-taxa>
+                    <label for="taxa-fixa">Taxa fixa por venda</label>
+                    <div class="input"><span class="unit before">R$</span><input id="taxa-fixa" inputmode="decimal" autocomplete="off" /></div>
+                  </div>
+                  <div class="field">
+                    <label for="frete">Frete pago por você</label>
+                    <div class="input"><span class="unit before">R$</span><input id="frete" inputmode="decimal" autocomplete="off" /></div>
+                  </div>
+                  <div class="field">
+                    <label for="anuncios">Anúncios</label>
+                    <div class="input"><input id="anuncios" inputmode="decimal" autocomplete="off" /><span class="unit">%</span></div>
+                  </div>
+                  <div class="field">
+                    <label for="imposto">Imposto</label>
+                    <div class="input"><input id="imposto" inputmode="decimal" autocomplete="off" /><span class="unit">%</span></div>
+                  </div>
+                  <div class="field wide" id="faixas" hidden>
+                    <span class="hint">Este canal cobra por faixa de preço. A comissão e a taxa fixa são escolhidas conforme o preço de venda:</span>
+                    <table class="tiers">
+                      <thead>
+                        <tr>
+                          <th scope="col">Preço de venda</th>
+                          <th scope="col">Comissão</th>
+                          <th scope="col">Taxa fixa</th>
+                        </tr>
+                      </thead>
+                      <tbody id="faixas-linhas"></tbody>
+                    </table>
+                  </div>
+                </div>
+                <p class="source" id="canal-fonte"></p>
+              </fieldset>
+
+              <fieldset>
+                <legend>Quanto você quer ganhar</legend>
+                <div class="fields">
+                  <div class="field">
+                    <label for="margem">Margem de lucro desejada</label>
+                    <div class="input"><input id="margem" inputmode="decimal" autocomplete="off" /><span class="unit">%</span></div>
+                    <span class="hint">Sobre o preço de venda.</span>
+                  </div>
+                  <div class="field">
+                    <label for="preco">Ou teste um preço</label>
+                    <div class="input"><span class="unit before">R$</span><input id="preco" inputmode="decimal" autocomplete="off" /></div>
+                    <span class="hint">Deixe vazio para usar o preço sugerido.</span>
+                  </div>
+                </div>
+              </fieldset>
+            </div>
+
+            <aside class="calc-result" aria-live="polite">
+              <div class="card">
+                <div class="result-main">
+                  <span class="label" id="r-titulo">Preço sugerido</span>
+                  <span class="value" id="r-preco">–</span>
+                </div>
+                <div class="bar" id="r-barra" role="img"></div>
+                <ul class="legend" id="r-legenda"></ul>
+                <div class="result-row mt-14"><span>Custo por peça</span><strong id="r-custo">–</strong></div>
+                <div class="result-row"><span>Taxas do canal</span><strong id="r-taxas">–</strong></div>
+                <div class="result-row"><span>Lucro por venda</span><strong id="r-lucro">–</strong></div>
+                <div class="result-row"><span>Margem sobre o preço</span><strong id="r-margem">–</strong></div>
+                <div class="result-row" id="r-sugerido-linha" hidden><span>Preço sugerido</span><strong id="r-sugerido">–</strong></div>
+                <p class="notice" id="r-aviso" hidden></p>
+              </div>
+              <div class="card cta mt-16">
+                <h2>Quer isso para todos os seus produtos?</h2>
+                <p>
+                  O Filamenta lê o arquivo do fatiador, guarda o custo de cada peça por canal e desconta o filamento
+                  dos carretéis a cada impressão.
+                </p>
+                <a class="btn btn-primary" href="./">Conhecer o app</a>
+              </div>
+            </aside>
+          </form>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap">
+        <span>Filamenta · gestão para fazendas de impressão 3D</span>
+        <span><a href="./">Página inicial</a> · <a href="./#instalar">Como instalar</a> · <a href="./#planos">Planos</a></span>
+      </div>
+    </footer>
+
+    <script type="module" src="assets/calculadora.js"></script>
+  </body>
+</html>

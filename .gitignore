@@ -1,0 +1,21 @@
+# Dependências e saídas de build
+node_modules/
+license-cli/dist/
+license-cli/coverage/
+_site/
+
+# Chaves e segredos: nunca neste repositório (ele é público)
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+/secrets/
+*chave-privada*
+
+# Sistema e editores
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

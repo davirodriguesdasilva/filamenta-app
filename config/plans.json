@@ -1,0 +1,94 @@
+{
+  "_gerado": "ARQUIVO GERADO por scripts/sync-public-repo.mjs no repositório do app. Não edite aqui.",
+  "trialDays": 14,
+  "graceDays": 7,
+  "checkoutPollMinutes": 5,
+  "checkoutPollHours": 3,
+  "yearlyHighlight": "3 meses grátis",
+  "manageSubscriptionUrl": "https://www.mercadopago.com.br/subscriptions",
+  "plans": {
+    "free": {
+      "name": "Grátis",
+      "priceMonthlyCents": 0,
+      "priceYearlyCents": null,
+      "limits": {
+        "printers": 1,
+        "products": 5,
+        "activeSpools": 3,
+        "ordersPerMonth": 10,
+        "channels": 1
+      },
+      "features": {
+        "sliceImport": true,
+        "spreadsheetImport": false,
+        "whatToPrint": false,
+        "reports": false,
+        "driveBackup": false,
+        "manualExport": true,
+        "qrLabelsAndQuotes": false
+      }
+    },
+    "pro": {
+      "name": "Pro",
+      "priceMonthlyCents": 1990,
+      "priceYearlyCents": 17900,
+      "limits": {
+        "printers": 10,
+        "products": null,
+        "activeSpools": null,
+        "ordersPerMonth": null,
+        "channels": null
+      },
+      "features": {
+        "sliceImport": true,
+        "spreadsheetImport": true,
+        "whatToPrint": true,
+        "reports": true,
+        "driveBackup": true,
+        "manualExport": true,
+        "qrLabelsAndQuotes": false
+      },
+      "checkout": {
+        "monthly": {
+          "url": "",
+          "mpPlanId": ""
+        },
+        "yearly": {
+          "url": "",
+          "mpPlanId": ""
+        }
+      }
+    },
+    "farm": {
+      "name": "Farm",
+      "priceMonthlyCents": 3990,
+      "priceYearlyCents": 35900,
+      "limits": {
+        "printers": null,
+        "products": null,
+        "activeSpools": null,
+        "ordersPerMonth": null,
+        "channels": null
+      },
+      "features": {
+        "sliceImport": true,
+        "spreadsheetImport": true,
+        "whatToPrint": true,
+        "reports": true,
+        "driveBackup": true,
+        "manualExport": true,
+        "qrLabelsAndQuotes": true
+      },
+      "checkout": {
+        "monthly": {
+          "url": "",
+          "mpPlanId": ""
+        },
+        "yearly": {
+          "url": "",
+          "mpPlanId": ""
+        }
+      }
+    }
+  }
+}
