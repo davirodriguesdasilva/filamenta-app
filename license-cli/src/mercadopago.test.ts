@@ -331,3 +331,162 @@ describe('erros e novas tentativas', () => {
     }
   });
 });
+
+describe('afiliados: cópia de plano', () => {
+  const TEMPLATE = {
+    id: 'plano-modelo',
+    reason: 'Filamenta Pro mensal',
+    status: 'active',
+    init_point: 'https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=plano-modelo',
+    back_url: 'https://davirodriguesdasilva.github.io/filamenta-app/',
+    auto_recurring: {
+      frequency: 1,
+      frequency_type: 'months',
+      transaction_amount: 19.9,
+      currency_id: 'BRL',
+      billing_day: null,
+      free_trial: { frequency: 7, frequency_type: 'days' },
+    },
+    payment_methods_allowed: { payment_types: [{ id: 'credit_card' }], payment_methods: [] },
+    collector_id: 100200300,
+    date_created: '2026-12-01T10:00:00.000-04:00',
+  };
+
+  it('copia só os campos de configuração do modelo e devolve o link do plano novo', async () => {
+    mp.plans['plano-modelo'] = TEMPLATE;
+    const copy = await provider().copyPlan('plano-modelo', 'afiliado:JOAO');
+
+    expect(copy).toEqual({
+      planId: '2c9380840000plano1',
+      url: 'https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=2c9380840000plano1',
+    });
+    expect(mp.createdPlans[0]!.body).toEqual({
+      reason: 'Filamenta Pro mensal',
+      auto_recurring: {
+        frequency: 1,
+        frequency_type: 'months',
+        transaction_amount: 19.9,
+        currency_id: 'BRL',
+        free_trial: { frequency: 7, frequency_type: 'days' },
+      },
+      back_url: 'https://davirodriguesdasilva.github.io/filamenta-app/',
+      external_reference: 'afiliado:JOAO',
+      payment_methods_allowed: { payment_types: [{ id: 'credit_card' }], payment_methods: [] },
+    });
+    expect(mp.authHeaders.every((h) => h === `Bearer ${TEST_ACCESS_TOKEN}`)).toBe(true);
+  });
+
+  it('recusa modelo incompleto, link estranho e falhas, sem tentar criar de novo', async () => {
+    await expect(provider().copyPlan('nao-existe', 'afiliado:JOAO')).rejects.toThrow('HTTP 404');
+
+    mp.plans['sem-recorrencia'] = { id: 'sem-recorrencia', reason: 'x', back_url: 'https://a.example' };
+    await expect(provider().copyPlan('sem-recorrencia', 'afiliado:JOAO')).rejects.toThrow('dados esperados');
+    expect(mp.createdPlans).toHaveLength(0);
+
+    mp.plans['plano-modelo'] = TEMPLATE;
+    mp.initPointFor = () => 'https://golpe.example.com/checkout';
+    await expect(provider().copyPlan('plano-modelo', 'afiliado:JOAO')).rejects.toThrow(
+      'plano criado (2c9380840000plano1) não trouxe um link',
+    );
+
+    mp.failure = (path) => (path === '/preapproval_plan' ? { status: 500 } : null);
+    await expect(provider().copyPlan('plano-modelo', 'afiliado:JOAO')).rejects.toThrow(
+      'HTTP 500 em /preapproval_plan',
+    );
+    mp.failure = (path) => (path === '/preapproval_plan' ? 'network' : null);
+    await expect(provider().copyPlan('plano-modelo', 'afiliado:JOAO')).rejects.toThrow('falha de rede');
+    mp.failure = (path) => (path === '/preapproval_plan' ? { body: [] } : null);
+    await expect(provider().copyPlan('plano-modelo', 'afiliado:JOAO')).rejects.toThrow('resposta inesperada');
+    // POST nunca é repetido: um plano em dobro seria pior do que a falha.
+    expect(mp.calls.filter((c) => c === '/preapproval_plan')).toHaveLength(4);
+    expect(slept).toEqual([]);
+  });
+});
+
+describe('afiliados: assinaturas e primeiro pagamento', () => {
+  it('lista assinaturas de qualquer situação, sem e-mail', async () => {
+    mp.subscriptions = [
+      { id: 'a', planId: PLAN, status: 'authorized', createdAt: '2026-12-02T10:00:00.000-04:00', searchEmail: 'x@example.com' },
+      { id: 'b', planId: PLAN, status: 'cancelled', payerId: null },
+      { id: 'c', planId: OTHER_PLAN, status: 'authorized' },
+    ];
+    mp.ignorePlanFilter = true;
+    const records = await provider().listSubscriptions(PLAN);
+
+    expect(records).toEqual([
+      { id: 'a', planId: PLAN, status: 'authorized', payerId: '123123123', createdAt: '2026-12-02T14:00:00.000Z' },
+      { id: 'b', planId: PLAN, status: 'cancelled', payerId: '', createdAt: '2026-01-02T15:59:52.581Z' },
+    ]);
+    expect(JSON.stringify(records)).not.toContain('@');
+  });
+
+  it('o primeiro pagamento é o mais antigo que foi aprovado, mesmo se estornado depois', async () => {
+    mp.subscriptions = [
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        payments: [
+          { id: 30, status: 'approved', invoiceDate: '2027-01-02T10:00:00.000-04:00', approvedAt: '2027-01-02T10:05:00.000-04:00' },
+          { id: 10, status: 'rejected', invoiceDate: '2026-12-01T10:00:00.000-04:00' },
+          {
+            id: 20,
+            status: 'refunded',
+            invoiceDate: '2026-12-02T10:00:00.000-04:00',
+            approvedAt: '2026-12-02T10:01:00.000-04:00',
+            amount: 179,
+          },
+        ],
+      },
+    ];
+    expect(await provider().firstPayment('a')).toEqual({
+      id: '20',
+      status: 'refunded',
+      amountCents: 17900,
+      approvedAt: '2026-12-02T14:01:00.000Z',
+    });
+    // A fatura recusada nem é consultada.
+    expect(mp.calls).not.toContain('/v1/payments/10');
+  });
+
+  it('pula pagamentos sem data de aprovação; sem nenhum, devolve null', async () => {
+    mp.subscriptions = [
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        payments: [
+          { id: 1, status: 'approved', approvedAt: null },
+          { id: 2, status: 'approved', approvedAt: '2026-12-03T09:00:00.000-03:00', amount: 39.9 },
+        ],
+      },
+      { id: 'b', planId: PLAN, status: 'authorized', payments: [{ id: 3, status: 'pending' }] },
+    ];
+    expect(await provider().firstPayment('a')).toMatchObject({ id: '2', amountCents: 3990 });
+    expect(await provider().firstPayment('b')).toBeNull();
+    expect(await provider().firstPayment('nao-existe')).toBeNull();
+  });
+
+  it('valor inválido no pagamento é erro, não comissão zerada', async () => {
+    mp.subscriptions = [{ id: 'a', planId: PLAN, status: 'authorized', payments: [{ id: 1, status: 'approved', amount: -1 }] }];
+    await expect(provider().firstPayment('a')).rejects.toThrow('valor inválido no pagamento 1');
+  });
+
+  it('percorre todas as páginas de faturas', async () => {
+    mp.maxPageSize = 2;
+    mp.subscriptions = [
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        payments: [
+          { id: 1, status: 'rejected' },
+          { id: 2, status: 'rejected' },
+          { id: 3, status: 'approved', approvedAt: '2026-12-10T10:00:00.000-03:00' },
+        ],
+      },
+    ];
+    expect(await provider().firstPayment('a')).toMatchObject({ id: '3' });
+    expect(mp.calls.filter((c) => c.startsWith('/authorized_payments/search'))).toHaveLength(2);
+  });
+});

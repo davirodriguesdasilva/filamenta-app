@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   HELP,
   UsageError,
+  affiliateAdd,
+  affiliateEnd,
   checkKey,
+  commissions,
   formatReport,
   issue,
   keygen,
@@ -15,7 +18,8 @@ import {
   type CommandContext,
   type KeygenDeps,
 } from './commands.js';
-import type { PaymentProvider } from './provider.js';
+import { MemoryAffiliatesStore } from './affiliates.js';
+import { ProviderError, type AffiliateProvider, type PaymentProvider } from './provider.js';
 import { MemoryLicenseStore } from './store.js';
 import type { PlanBinding } from './sync.js';
 import {
@@ -47,6 +51,7 @@ function context(overrides: Partial<CommandContext> = {}): CommandContext {
     publicSalt: SALT,
     publicKey: keys.publicKey,
     bindings: BINDINGS,
+    affiliates: new MemoryAffiliatesStore(),
     now: () => NOW,
     out: (line) => lines.push(line),
     ...overrides,
@@ -396,7 +401,8 @@ describe('sync', () => {
     const report = await sync(context({ provider }), {});
 
     expect(report).toMatchObject({ plansChecked: 1, activeSubscriptions: 1, issued: 1 });
-    expect(store.writes).toHaveLength(1);
+    // A licença e a lista de afiliados (vazia, mas publicada para o app ter o que conferir).
+    expect(store.writes).toEqual([licenseFileHash('cliente@example.com', SALT), 'affiliates']);
     expect(lines).toEqual(formatReport(report!));
     expect(output()).not.toContain('@');
     const file = store.read(licenseFileHash('cliente@example.com', SALT))!;
@@ -463,5 +469,126 @@ describe('ajuda', () => {
     for (const command of ['keygen', 'issue', 'verify', 'publish', 'revoke', 'sync', 'check-key']) {
       expect(HELP).toContain(command);
     }
+  });
+});
+
+describe('afiliados', () => {
+  const link = (id: string) => ({
+    url: `https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=${id}`,
+    mpPlanId: id,
+  });
+  const TWO: PlanBinding[] = [
+    { planId: 'plano-pro', plan: 'pro', cycle: 'monthly' },
+    { planId: 'plano-pro-anual', plan: 'pro', cycle: 'yearly' },
+  ];
+  const copier = (failOn?: string): AffiliateProvider => ({
+    copyPlan: (templateId, reference) => {
+      if (templateId === failOn) return Promise.reject(new ProviderError('Mercado Pago: HTTP 500 em /preapproval_plan.'));
+      expect(reference).toMatch(/^afiliado:[A-Z0-9]+$/);
+      return Promise.resolve({ planId: `copia${templateId.replace(/-/g, '')}`, url: link(`copia${templateId.replace(/-/g, '')}`).url });
+    },
+    listSubscriptions: () => Promise.resolve([]),
+    firstPayment: () => Promise.resolve(null),
+  });
+
+  it('cadastra o afiliado com uma cópia de cada plano padrão', async () => {
+    const affiliates = new MemoryAffiliatesStore();
+    const added = await affiliateAdd(context({ affiliates, bindings: TWO, affiliateProvider: copier() }), { code: ' joao ' });
+
+    expect(added).toEqual({
+      code: 'JOAO',
+      since: '2026-12-07',
+      until: null,
+      links: { pro: { monthly: link('copiaplanopro'), yearly: link('copiaplanoproanual') } },
+    });
+    expect(affiliates.read().affiliates).toEqual([added]);
+    expect(output()).toContain('com 2 planos no Mercado Pago');
+  });
+
+  it('recusa código inválido, repetido ou sem planos padrão', async () => {
+    const affiliates = new MemoryAffiliatesStore();
+    const ctx = context({ affiliates, bindings: TWO, affiliateProvider: copier() });
+    await expect(affiliateAdd(ctx, { code: 'jo' })).rejects.toThrow('de 3 a 20 letras ou números');
+    await expect(affiliateAdd(ctx, { code: 'joão' })).rejects.toThrow('sem espaços nem acentos');
+    await expect(affiliateAdd(ctx, {})).rejects.toThrow('--code');
+    await affiliateAdd(ctx, { code: 'JOAO' });
+    await expect(affiliateAdd(ctx, { code: 'joao' })).rejects.toThrow('já está cadastrado');
+    await expect(affiliateAdd(context({ affiliates, bindings: [] }), { code: 'MARIA' })).rejects.toThrow('Preencha antes');
+    await expect(affiliateAdd(context({ affiliates, env: {} }), { code: 'MARIA' })).rejects.toThrow('MP_ACCESS_TOKEN');
+  });
+
+  it('falha no meio: nada é gravado e os planos já criados são listados para desativar', async () => {
+    const affiliates = new MemoryAffiliatesStore();
+    await expect(
+      affiliateAdd(context({ affiliates, bindings: TWO, affiliateProvider: copier('plano-pro-anual') }), { code: 'JOAO' }),
+    ).rejects.toThrow('HTTP 500');
+    expect(affiliates.writes).toBe(0);
+    expect(output()).toContain('desative no painel do Mercado Pago): copiaplanopro');
+  });
+
+  it('encerra o afiliado a partir de hoje, uma vez só', async () => {
+    const affiliates = new MemoryAffiliatesStore();
+    await affiliateAdd(context({ affiliates, bindings: TWO, affiliateProvider: copier() }), { code: 'JOAO' });
+    const later = context({ affiliates, now: () => new Date('2027-02-01T12:00:00.000Z') });
+
+    expect(affiliateEnd(later, { code: 'joao' })).toBe(true);
+    expect(affiliates.read().affiliates[0]!.until).toBe('2027-02-01');
+    expect(affiliateEnd(later, { code: 'JOAO' })).toBe(false);
+    expect(output()).toContain('já estava encerrado desde 2027-02-01');
+    expect(() => affiliateEnd(later, { code: 'NINGUEM' })).toThrow('Nenhum afiliado');
+  });
+
+  it('o sync inclui os planos dos afiliados e publica a lista', async () => {
+    const affiliates = new MemoryAffiliatesStore();
+    await affiliateAdd(context({ affiliates, bindings: TWO, affiliateProvider: copier() }), { code: 'JOAO' });
+    const asked: string[] = [];
+    const provider: PaymentProvider = {
+      name: 'mercadopago',
+      listActiveSubscriptions: (planId) => {
+        asked.push(planId);
+        return Promise.resolve({ subscriptions: [], incomplete: 0 });
+      },
+    };
+    const report = await sync(context({ affiliates, bindings: TWO, provider }), {});
+
+    expect(asked).toEqual(['plano-pro', 'plano-pro-anual', 'copiaplanopro', 'copiaplanoproanual']);
+    expect(report).toMatchObject({ affiliatesListed: 1, affiliatesUpdated: true });
+    expect(output()).toContain('afiliados publicados:      1 (lista atualizada)');
+  });
+
+  it('gera o relatório do mês passado em Markdown e CSV e mostra só os totais', async () => {
+    const affiliates = new MemoryAffiliatesStore({
+      commissionPercent: 40,
+      holdDays: 7,
+      affiliates: [{ code: 'JOAO', since: '2026-10-01', until: null, links: { pro: { monthly: link('pm1') } } }],
+    });
+    const provider: AffiliateProvider = {
+      copyPlan: () => Promise.reject(new Error('não usado')),
+      listSubscriptions: (planId) =>
+        Promise.resolve(
+          planId === 'pm1'
+            ? [{ id: 's1', planId, status: 'authorized', payerId: 'p1', createdAt: '2026-11-03T13:00:00.000Z' }]
+            : [],
+        ),
+      firstPayment: () =>
+        Promise.resolve({ id: '501', status: 'approved', amountCents: 1990, approvedAt: '2026-11-03T13:05:00.000Z' }),
+    };
+    const files = new Map<string, string>();
+    const report = await commissions(
+      context({ affiliates, affiliateProvider: provider, writeFile: (path, content) => files.set(path, content) }),
+      { out: 'saida' },
+    );
+
+    expect(report.month).toBe('2026-11');
+    expect([...files.keys()].map((path) => path.replace(/\\/g, '/'))).toEqual([
+      'saida/comissoes-2026-11.md',
+      'saida/comissoes-2026-11.csv',
+    ]);
+    expect(output()).toContain('a pagar:                 R$ 7,96');
+    expect(output()).not.toContain('501');
+    await expect(commissions(context({ affiliates, affiliateProvider: provider }), { month: '11/2026' })).rejects.toThrow(
+      'AAAA-MM',
+    );
+    await expect(commissions(context({ affiliates, env: {} }), { month: '2026-11' })).rejects.toThrow('MP_ACCESS_TOKEN');
   });
 });

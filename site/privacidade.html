@@ -34,7 +34,7 @@
       <section>
         <div class="wrap prose">
           <h1>Política de privacidade</h1>
-          <p class="dim">Última atualização: 7 de dezembro de 2026.</p>
+          <p class="dim">Última atualização: 8 de dezembro de 2026.</p>
 
           <p class="lead">
             O Filamenta é um app para Windows que guarda os seus dados no seu próprio computador. Ele não tem servidor
@@ -52,6 +52,7 @@
             </li>
             <li>O app não lê nenhum outro arquivo do seu Drive.</li>
             <li>A licença da assinatura é publicada sem o seu e-mail, só com um código calculado a partir dele.</li>
+            <li>Se você usar um código de indicação, quem indicou não recebe nenhum dado seu.</li>
             <li>Sem anúncios, sem ferramentas de análise ou rastreamento e sem venda de dados.</li>
           </ul>
 
@@ -100,7 +101,8 @@
             Nos planos pagos e no período de teste, você pode ligar o backup automático. O app envia para a pasta de
             dados do app no <strong>seu</strong> Google Drive um pacote com a cópia do banco de dados e dos anexos, e
             mantém ali os 7 backups mais recentes. Também guarda nessa pasta um arquivo pequeno com a data de início do
-            período de teste, para que reinstalar o app não reinicie o teste.
+            período de teste e o código de indicação, se você informar um, para que reinstalar o app não reinicie o
+            teste.
           </p>
           <p>
             O desenvolvedor do Filamenta não tem acesso ao seu Drive nem aos seus backups. Para apagá-los, abra o Google
@@ -137,11 +139,23 @@
             Os arquivos de licença são públicos. Não dá para descobrir o seu e-mail a partir deles, mas quem já souber um
             e-mail consegue testar se ele tem uma licença do Filamenta.
           </p>
+          <p>
+            <strong>Código de indicação.</strong> Se você informar o código de um afiliado, o app guarda o código no seu
+            computador e no arquivo do período de teste no seu Drive, e baixa do GitHub Pages a lista pública de códigos
+            ativos para conferi-lo. A assinatura feita com o código passa por um plano do Mercado Pago ligado ao
+            afiliado. Para calcular as comissões, uma rotina automática, que roda num repositório privado no GitHub,
+            consulta no Mercado Pago as assinaturas do Filamenta e o primeiro pagamento das feitas com código, sem
+            guardar e-mails, e monta um relatório com os números das assinaturas e dos pagamentos. O afiliado recebe só
+            totais e valores, nunca o seu nome, e-mail ou dados de pagamento.
+          </p>
 
           <h2 id="conexoes">5. Conexões que o app faz</h2>
           <ul>
             <li><strong>Google:</strong> login e backup, só depois que você entra com a conta.</li>
-            <li><strong>GitHub:</strong> busca da sua licença (GitHub Pages) e de atualizações do app.</li>
+            <li>
+              <strong>GitHub:</strong> busca da sua licença e, se você informar um código de indicação, da lista de
+              afiliados (GitHub Pages), e de atualizações do app.
+            </li>
             <li>
               <strong>Mercado Pago:</strong> só no seu navegador, quando você escolhe assinar ou gerenciar a assinatura.
             </li>
@@ -155,7 +169,8 @@
           <h2 id="site">6. Este site</h2>
           <p>
             Este site fica no GitHub Pages e não usa cookies. A página inicial consulta a API pública do GitHub para
-            encontrar a versão mais recente do instalador. O GitHub registra os acessos conforme a
+            encontrar a versão mais recente do instalador e, quando aberta por um link de indicação, baixa do próprio
+            site a lista pública de códigos de afiliados para mostrar o código. O GitHub registra os acessos conforme a
             <a href="https://docs.github.com/pt/site-policy/privacy-policies/github-general-privacy-statement"
               >Declaração de Privacidade do GitHub</a
             >.
@@ -182,6 +197,10 @@
               <strong>Licença:</strong> o arquivo é renovado enquanto a assinatura estiver ativa e vence sozinho quando
               ela termina. Ele pode ser removido a pedido. O histórico do repositório público guarda versões antigas,
               sempre só com o código calculado a partir do e-mail.
+            </li>
+            <li>
+              <strong>Relatório de comissões:</strong> fica 90 dias no GitHub, sem e-mails. As cópias usadas para pagar
+              os afiliados ficam guardadas pelo prazo que a lei fiscal exige.
             </li>
           </ul>
 
@@ -210,7 +229,8 @@
         <span>Filamenta · gestão para fazendas de impressão 3D</span>
         <span
           ><a href="./">Página inicial</a> · <a href="calculadora.html">Calculadora</a> ·
-          <a href="termos.html">Termos de uso</a> · <a href="privacidade.html">Privacidade</a></span
+          <a href="termos.html">Termos de uso</a> · <a href="privacidade.html">Privacidade</a> ·
+          <a href="afiliados.html">Afiliados</a></span
         >
       </div>
     </footer>

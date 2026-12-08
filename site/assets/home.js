@@ -123,6 +123,57 @@ function setupPlans(site) {
   render();
 }
 
+/* ---------- Código de indicação (link de afiliado) ---------- */
+
+const AFFILIATE_CODE = /^[A-Z0-9]{3,20}$/;
+
+/** Corpo de um token "corpo.assinatura" (base64url com JSON), ou null. */
+function tokenBody(token) {
+  const body = typeof token === 'string' ? token.split('.')[0] : '';
+  try {
+    const base64 = body.replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Quem chega por um link com ?codigo=XXX vê o código, se ele estiver na lista de afiliados
+ * publicada. A assinatura da lista é conferida pelo app: aqui o código só é exibido.
+ */
+async function setupReferral(site) {
+  const code = (new URLSearchParams(window.location.search).get('codigo') ?? '').trim().toUpperCase();
+  if (!AFFILIATE_CODE.test(code)) return;
+  let response;
+  try {
+    response = await fetch('licenses/affiliates.json', { cache: 'no-cache' });
+  } catch {
+    return;
+  }
+  if (!response.ok) return;
+  const file = await response.json().catch(() => null);
+  const payload = tokenBody(file?.token);
+  const affiliates = Array.isArray(payload?.affiliates) ? payload.affiliates : [];
+  if (!affiliates.some((affiliate) => affiliate?.code === code)) return;
+
+  const days = site.plans.referralTrialDays;
+  byId('indicacao-codigo').textContent = code;
+  byId('indicacao-texto').textContent =
+    `Depois de instalar, abra Planos → Tenho um código de indicação e digite ${code}. Você ganha ${days} dias de teste com tudo do plano Pro e, se assinar, paga o mesmo preço.`;
+  const copy = byId('indicacao-copiar');
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      copy.textContent = 'Código copiado';
+    } catch {
+      copy.textContent = code;
+    }
+  });
+  byId('indicacao').hidden = false;
+}
+
 /* ---------- Exemplo do topo ---------- */
 
 function setupExample(site) {
@@ -154,7 +205,7 @@ async function main() {
   const site = await loadSiteData();
   setupPlans(site);
   setupExample(site);
-  await setupDownload(site);
+  await Promise.all([setupReferral(site), setupDownload(site)]);
 }
 
 main().catch(() => {

@@ -7,7 +7,10 @@
  *    oficial da busca NÃO traz o e-mail do pagador;
  *  - GET /preapproval/{id}                             → detalhe da assinatura;
  *  - GET /authorized_payments/search?preapproval_id=…  → faturas, cada uma com payment.id e payment.status;
- *  - GET /v1/payments/{id}                             → pagamento, com payer.email.
+ *  - GET /v1/payments/{id}                             → pagamento, com payer.email,
+ *    status, date_approved e transaction_amount;
+ *  - GET /preapproval_plan/{id} e POST /preapproval_plan → plano de assinatura (afiliados): o
+ *    POST devolve id e init_point, o link de assinatura do plano.
  *
  * Por isso o e-mail é procurado em cascata: no item da busca, no detalhe da assinatura e, por
  * último, no pagador de um pagamento aprovado daquela assinatura.
@@ -23,7 +26,17 @@
  * Rode `sync --dry-run` com credenciais de teste antes de confiar nele em produção (veja o
  * README).
  */
-import { ProviderError, type ActiveSubscription, type PaymentProvider, type ProviderListing } from './provider.js';
+import {
+  ProviderError,
+  type ActiveSubscription,
+  type AffiliateProvider,
+  type PaymentProvider,
+  type PaymentRecord,
+  type PlanCopy,
+  type ProviderListing,
+  type SubscriptionRecord,
+} from './provider.js';
+import { isMercadoPagoPlanLink } from './vendor/license-format.js';
 
 const API_BASE = 'https://api.mercadopago.com';
 const PAGE_SIZE = 50;
@@ -31,7 +44,10 @@ const PAGE_SIZE = 50;
 const MAX_PAGES = 2000;
 const ACTIVE_STATUS = 'authorized';
 
-export type FetchLike = (url: string, init: { headers: Record<string, string>; signal?: AbortSignal }) => Promise<{
+export type FetchLike = (
+  url: string,
+  init: { method?: 'GET' | 'POST'; headers: Record<string, string>; body?: string; signal?: AbortSignal },
+) => Promise<{
   ok: boolean;
   status: number;
   json(): Promise<unknown>;
@@ -63,7 +79,28 @@ function emailOf(value: unknown): string {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : '';
 }
 
-export class MercadoPagoProvider implements PaymentProvider {
+/** Campos de auto_recurring copiados do plano modelo para o plano do afiliado. */
+const RECURRING_FIELDS = [
+  'frequency',
+  'frequency_type',
+  'repetitions',
+  'billing_day',
+  'billing_day_proportional',
+  'free_trial',
+  'transaction_amount',
+  'currency_id',
+] as const;
+
+/** Situações de um pagamento que já foi aprovado em algum momento. */
+const ONCE_APPROVED = new Set(['approved', 'refunded', 'charged_back', 'in_mediation']);
+
+function isoOrEmpty(value: unknown): string {
+  const raw = text(value);
+  const time = Date.parse(raw);
+  return raw === '' || Number.isNaN(time) ? '' : new Date(time).toISOString();
+}
+
+export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider {
   readonly name = 'mercadopago';
   private readonly accessToken: string;
   private readonly fetchImpl: FetchLike;
@@ -113,6 +150,33 @@ export class MercadoPagoProvider implements PaymentProvider {
     }
   }
 
+  /**
+   * POST sem novas tentativas: criar duas vezes o mesmo plano por causa de uma resposta
+   * perdida seria pior do que falhar e pedir para rodar de novo.
+   */
+  private async post(path: string, payload: Json): Promise<Json> {
+    let body: unknown;
+    try {
+      const response = await this.fetchImpl(API_BASE + path, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (!response.ok) throw new ProviderError(`Mercado Pago: HTTP ${response.status} em ${path}.`);
+      body = await response.json();
+    } catch (error) {
+      if (error instanceof ProviderError) throw error;
+      throw new ProviderError(`Mercado Pago: falha de rede em ${path}.`);
+    }
+    if (!isObject(body)) throw new ProviderError(`Mercado Pago: resposta inesperada em ${path}.`);
+    return body;
+  }
+
   /** E-mail do pagador de um pagamento aprovado da assinatura, ou ''. */
   private async emailFromPayments(subscriptionId: string): Promise<string> {
     const invoices = await this.get('/authorized_payments/search', { preapproval_id: subscriptionId });
@@ -139,61 +203,140 @@ export class MercadoPagoProvider implements PaymentProvider {
     return this.emailFromPayments(subscriptionId);
   }
 
-  async listActiveSubscriptions(planId: string): Promise<ProviderListing> {
-    const subscriptions: ActiveSubscription[] = [];
+  /**
+   * Percorre todas as páginas de uma busca, entregando cada item novo (com id) uma única vez.
+   * Para quando a página vem vazia, quando nada nela é novo (a API ignorou o offset) ou quando
+   * já passou do total informado.
+   */
+  private async eachResult(
+    path: string,
+    query: Record<string, string>,
+    visit: (item: Json, id: string) => Promise<void> | void,
+  ): Promise<void> {
     const seen = new Set<string>();
-    let incomplete = 0;
     let offset = 0;
-
     for (let page = 0; ; page++) {
       if (page >= MAX_PAGES) throw new ProviderError('Mercado Pago: paginação não termina.');
-      const body = await this.get('/preapproval/search', {
-        preapproval_plan_id: planId,
-        offset: String(offset),
-        limit: String(PAGE_SIZE),
-      });
+      const body = await this.get(path, { ...query, offset: String(offset), limit: String(PAGE_SIZE) });
       if (!Array.isArray(body['results'])) {
-        throw new ProviderError('Mercado Pago: resposta sem a lista "results" em /preapproval/search.');
+        throw new ProviderError(`Mercado Pago: resposta sem a lista "results" em ${path}.`);
       }
       const results = body['results'];
       let fresh = 0;
-
       for (const raw of results) {
         if (!isObject(raw)) continue;
         const id = text(raw['id']);
         if (id === '' || seen.has(id)) continue;
         seen.add(id);
         fresh += 1;
-        // Status e plano são conferidos aqui: não dependemos de a API filtrar.
-        if (text(raw['status']) !== ACTIVE_STATUS) continue;
-        if (text(raw['preapproval_plan_id']) !== planId) continue;
-
-        const nextPayment = text(raw['next_payment_date']);
-        if (nextPayment === '' || Number.isNaN(Date.parse(nextPayment))) {
-          incomplete += 1;
-          continue;
-        }
-        const payerEmail = await this.resolveEmail(raw, id);
-        if (payerEmail === '') {
-          incomplete += 1;
-          continue;
-        }
-        subscriptions.push({
-          id,
-          planId,
-          payerEmail,
-          nextPaymentAt: new Date(nextPayment).toISOString(),
-        });
+        await visit(raw, id);
       }
-
       const paging = isObject(body['paging']) ? body['paging'] : {};
       const total = Number(paging['total']);
       offset += results.length;
-      // Para quando a página vem vazia, quando nada nela é novo (a API ignorou o offset)
-      // ou quando já passamos do total informado.
       if (results.length === 0 || fresh === 0) break;
       if (Number.isFinite(total) && offset >= total) break;
     }
+  }
+
+  async listActiveSubscriptions(planId: string): Promise<ProviderListing> {
+    const subscriptions: ActiveSubscription[] = [];
+    let incomplete = 0;
+    await this.eachResult('/preapproval/search', { preapproval_plan_id: planId }, async (raw, id) => {
+      // Status e plano são conferidos aqui: não dependemos de a API filtrar.
+      if (text(raw['status']) !== ACTIVE_STATUS) return;
+      if (text(raw['preapproval_plan_id']) !== planId) return;
+
+      const nextPayment = text(raw['next_payment_date']);
+      if (nextPayment === '' || Number.isNaN(Date.parse(nextPayment))) {
+        incomplete += 1;
+        return;
+      }
+      const payerEmail = await this.resolveEmail(raw, id);
+      if (payerEmail === '') {
+        incomplete += 1;
+        return;
+      }
+      subscriptions.push({
+        id,
+        planId,
+        payerEmail,
+        nextPaymentAt: new Date(nextPayment).toISOString(),
+      });
+    });
     return { subscriptions, incomplete };
+  }
+
+  /* ---------- Afiliados ---------- */
+
+  async copyPlan(templatePlanId: string, reference: string): Promise<PlanCopy> {
+    const template = await this.get(`/preapproval_plan/${encodeURIComponent(templatePlanId)}`);
+    const recurring = template['auto_recurring'];
+    const reason = text(template['reason']);
+    const backUrl = text(template['back_url']);
+    if (!isObject(recurring) || reason === '' || backUrl === '') {
+      throw new ProviderError('Mercado Pago: o plano modelo não tem os dados esperados.');
+    }
+    const autoRecurring: Json = {};
+    for (const field of RECURRING_FIELDS) {
+      if (recurring[field] !== undefined && recurring[field] !== null) autoRecurring[field] = recurring[field];
+    }
+    const payload: Json = {
+      reason,
+      auto_recurring: autoRecurring,
+      back_url: backUrl,
+      external_reference: reference,
+    };
+    if (isObject(template['payment_methods_allowed'])) {
+      payload['payment_methods_allowed'] = template['payment_methods_allowed'];
+    }
+    const created = await this.post('/preapproval_plan', payload);
+    const planId = text(created['id']);
+    const url = text(created['init_point']);
+    if (planId === '' || !isMercadoPagoPlanLink(url, planId)) {
+      throw new ProviderError(
+        `Mercado Pago: o plano criado${planId ? ` (${planId})` : ''} não trouxe um link de assinatura válido.`,
+      );
+    }
+    return { planId, url };
+  }
+
+  async listSubscriptions(planId: string): Promise<SubscriptionRecord[]> {
+    const records: SubscriptionRecord[] = [];
+    await this.eachResult('/preapproval/search', { preapproval_plan_id: planId }, (raw, id) => {
+      if (text(raw['preapproval_plan_id']) !== planId) return;
+      records.push({
+        id,
+        planId,
+        status: text(raw['status']),
+        payerId: text(raw['payer_id']),
+        createdAt: isoOrEmpty(raw['date_created']),
+      });
+    });
+    return records;
+  }
+
+  async firstPayment(subscriptionId: string): Promise<PaymentRecord | null> {
+    const invoices: Array<{ paymentId: string; at: number }> = [];
+    await this.eachResult('/authorized_payments/search', { preapproval_id: subscriptionId }, (raw) => {
+      if (!isObject(raw['payment'])) return;
+      const paymentId = text(raw['payment']['id']);
+      if (!/^\d+$/.test(paymentId) || !ONCE_APPROVED.has(text(raw['payment']['status']))) return;
+      const at = Date.parse(text(raw['date_created']) || text(raw['debit_date']));
+      invoices.push({ paymentId, at: Number.isNaN(at) ? Number.POSITIVE_INFINITY : at });
+    });
+    // Ordem das faturas; sem data, ficam por último.
+    invoices.sort((a, b) => a.at - b.at);
+    for (const { paymentId } of invoices) {
+      const detail = await this.get(`/v1/payments/${paymentId}`);
+      const approvedAt = isoOrEmpty(detail['date_approved']);
+      if (approvedAt === '') continue;
+      const amount = Number(detail['transaction_amount']);
+      if (!Number.isFinite(amount) || amount < 0) {
+        throw new ProviderError(`Mercado Pago: valor inválido no pagamento ${paymentId}.`);
+      }
+      return { id: paymentId, status: text(detail['status']), amountCents: Math.round(amount * 100), approvedAt };
+    }
+    return null;
   }
 }

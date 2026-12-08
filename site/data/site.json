@@ -6,6 +6,7 @@
   "publicRepo": "filamenta-app",
   "plans": {
     "trialDays": 14,
+    "referralTrialDays": 30,
     "graceDays": 7,
     "checkoutPollMinutes": 5,
     "checkoutPollHours": 3,

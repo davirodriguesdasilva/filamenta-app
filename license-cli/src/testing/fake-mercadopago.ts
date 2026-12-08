@@ -11,6 +11,12 @@ export interface FakePayment {
   status: string;
   /** E-mail do pagador no detalhe do pagamento. */
   email?: string;
+  /** date_approved do pagamento (null = nunca aprovado). Padrão: 2026-11-10 para "approved". */
+  approvedAt?: string | null;
+  /** transaction_amount, em reais. Padrão: 19.9. */
+  amount?: number;
+  /** date_created da fatura. */
+  invoiceDate?: string;
 }
 
 export interface FakeSubscription {
@@ -23,7 +29,14 @@ export interface FakeSubscription {
   /** E-mail no detalhe da assinatura. */
   detailEmail?: string;
   payments?: FakePayment[];
+  /** date_created da assinatura. */
+  createdAt?: string;
+  /** payer_id (null = ausente). Padrão: 123123123. */
+  payerId?: number | null;
 }
+
+/** Plano de assinatura, como o GET /preapproval_plan/{id} devolve. */
+export type FakePlan = Record<string, unknown>;
 
 type Failure = { status: number } | 'network' | { body: unknown };
 
@@ -43,6 +56,13 @@ export class FakeMercadoPago {
   omitPaging = false;
   /** Decide se uma requisição falha. Recebe o caminho e quantas vezes ele já foi chamado. */
   failure: ((path: string, attempt: number) => Failure | null) | null = null;
+  /** Planos que podem servir de modelo, por ID. */
+  plans: Record<string, FakePlan> = {};
+  /** Corpo de cada POST /preapproval_plan recebido, com o ID dado ao plano novo. */
+  readonly createdPlans: Array<{ id: string; body: Record<string, unknown> }> = [];
+  /** Link devolvido para um plano criado (para simular resposta estranha). */
+  initPointFor = (id: string): string =>
+    `https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=${id}`;
   private readonly attempts = new Map<string, number>();
 
   readonly fetch: FetchLike = async (rawUrl, init) => {
@@ -61,7 +81,19 @@ export class FakeMercadoPago {
     if (init.headers['Authorization'] !== `Bearer ${TEST_ACCESS_TOKEN}`) {
       return respond(401, { message: 'invalid access token' });
     }
+    if (init.method === 'POST') {
+      if (path !== '/preapproval_plan') return respond(404, { message: 'rota desconhecida' });
+      const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>;
+      const id = `2c9380840000plano${this.createdPlans.length + 1}`;
+      this.createdPlans.push({ id, body });
+      return respond(201, { id, init_point: this.initPointFor(id), ...body });
+    }
     if (path === '/preapproval/search') return respond(200, this.search(url));
+    const plan = /^\/preapproval_plan\/([^/]+)$/.exec(path);
+    if (plan) {
+      const found = this.plans[decodeURIComponent(plan[1]!)];
+      return found ? respond(200, found) : respond(404, { message: 'not found' });
+    }
     if (path === '/authorized_payments/search') return respond(200, this.invoices(url));
     const detail = /^\/preapproval\/([^/]+)$/.exec(path);
     if (detail) {
@@ -73,9 +105,17 @@ export class FakeMercadoPago {
       for (const subscription of this.subscriptions) {
         const found = subscription.payments?.find((p) => String(p.id) === payment[1]);
         if (found) {
+          const approvedAt =
+            found.approvedAt === undefined
+              ? found.status === 'approved'
+                ? '2026-11-10T10:00:00.000-04:00'
+                : null
+              : found.approvedAt;
           return respond(200, {
             id: found.id,
             status: found.status,
+            date_approved: approvedAt,
+            transaction_amount: found.amount ?? 19.9,
             payer: found.email === undefined ? { id: '123' } : { id: '123', email: found.email },
           });
         }
@@ -88,13 +128,13 @@ export class FakeMercadoPago {
   private item(subscription: FakeSubscription, email: string | undefined): Record<string, unknown> {
     return {
       id: subscription.id,
-      payer_id: 123123123,
+      ...(subscription.payerId === null ? {} : { payer_id: subscription.payerId ?? 123123123 }),
       payer_first_name: 'Nome',
       payer_last_name: 'Sobrenome',
       ...(email === undefined ? {} : { payer_email: email }),
       status: subscription.status,
       reason: 'Filamenta',
-      date_created: '2026-01-02T11:59:52.581-04:00',
+      date_created: subscription.createdAt ?? '2026-01-02T11:59:52.581-04:00',
       last_modified: '2026-01-02T11:59:52.581-04:00',
       preapproval_plan_id: subscription.planId,
       ...(subscription.nextPaymentDate === null
@@ -116,14 +156,18 @@ export class FakeMercadoPago {
   private invoices(url: URL): Record<string, unknown> {
     const id = url.searchParams.get('preapproval_id');
     const subscription = this.subscriptions.find((s) => s.id === id);
-    const results = (subscription?.payments ?? []).map((payment, index) => ({
+    const all = (subscription?.payments ?? []).map((payment, index) => ({
       id: 6_114_264_375 + index,
       type: 'recurring',
       preapproval_id: id,
       status: 'processed',
+      ...(payment.invoiceDate === undefined ? {} : { date_created: payment.invoiceDate }),
       payment: { id: payment.id, status: payment.status, status_detail: 'accredited' },
     }));
-    return { paging: { offset: 0, limit: 10, total: results.length }, results };
+    const offset = Number(url.searchParams.get('offset') ?? '0');
+    const limit = Math.min(Number(url.searchParams.get('limit') ?? '10'), this.maxPageSize);
+    const results = all.slice(offset, offset + limit);
+    return { paging: { offset, limit, total: all.length }, results };
   }
 }
 

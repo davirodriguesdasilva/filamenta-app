@@ -3,10 +3,14 @@
  * Ponto de entrada do license-cli. Erros esperados saem com uma linha curta; nada aqui
  * imprime e-mails, tokens de terceiros ou segredos (o log do GitHub Actions é público).
  */
+import { AffiliatesConfigError, FileAffiliatesStore } from './affiliates.js';
 import {
   HELP,
   UsageError,
+  affiliateAdd,
+  affiliateEnd,
   checkKey,
+  commissions,
   issue,
   keygen,
   parseArgs,
@@ -35,6 +39,7 @@ async function main(argv: string[]): Promise<number> {
     publicSalt: config.publicSalt,
     publicKey: config.publicKey,
     bindings: config.bindings,
+    affiliates: new FileAffiliatesStore(config.affiliatesPath),
     now: () => new Date(),
     out: (line) => process.stdout.write(`${line}\n`),
   };
@@ -60,6 +65,15 @@ async function main(argv: string[]): Promise<number> {
     case 'check-key':
       checkKey(ctx);
       return 0;
+    case 'affiliate-add':
+      await affiliateAdd(ctx, flags);
+      return 0;
+    case 'affiliate-end':
+      affiliateEnd(ctx, flags);
+      return 0;
+    case 'commissions':
+      await commissions(ctx, flags);
+      return 0;
     default:
       throw new UsageError(`Comando desconhecido: ${command}. Use "help" para ver a lista.`);
   }
@@ -70,7 +84,11 @@ main(process.argv.slice(2)).then(
     process.exitCode = code;
   },
   (error: unknown) => {
-    const expected = error instanceof UsageError || error instanceof ProviderError || error instanceof SyncError;
+    const expected =
+      error instanceof UsageError ||
+      error instanceof ProviderError ||
+      error instanceof SyncError ||
+      error instanceof AffiliatesConfigError;
     // Erros inesperados mostram só o tipo: a mensagem original pode conter dados sensíveis.
     const message = expected ? (error as Error).message : `Erro inesperado (${error instanceof Error ? error.name : 'desconhecido'}).`;
     process.stderr.write(`Erro: ${message}\n`);

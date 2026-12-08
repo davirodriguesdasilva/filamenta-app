@@ -1,6 +1,7 @@
 {
   "_gerado": "ARQUIVO GERADO por scripts/sync-public-repo.mjs no repositório do app. Não edite aqui.",
   "trialDays": 14,
+  "referralTrialDays": 30,
   "graceDays": 7,
   "checkoutPollMinutes": 5,
   "checkoutPollHours": 3,

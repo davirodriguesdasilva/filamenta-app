@@ -6,10 +6,12 @@ import { MemoryLicenseStore } from './store.js';
 import { expiryFor, runSync, SyncError, type PlanBinding, type SyncDeps } from './sync.js';
 import { FakeMercadoPago, TEST_ACCESS_TOKEN } from './testing/fake-mercadopago.js';
 import {
+  AFFILIATES_VERSION,
   LICENSE_VERSION,
   generateLicenseKeyPair,
   licenseFileHash,
   signLicense,
+  verifyAffiliates,
   verifyLicense,
   type LicensePayload,
   type LicensePlan,
@@ -124,6 +126,8 @@ describe('sync com respostas simuladas do Mercado Pago', () => {
       unchanged: 0,
       incomplete: 0,
       blockedByRevocation: 0,
+      affiliatesListed: null,
+      affiliatesUpdated: false,
     });
     expect(store.writes).toEqual([licenseFileHash('cliente@example.com', SALT)]);
     expect(published('cliente@example.com')).toEqual({
@@ -512,7 +516,53 @@ describe('validações e segredos', () => {
   it('o relatório só tem contagens', async () => {
     mp.subscriptions = [{ id: 'sub-1', planId: PRO_MONTHLY, status: 'authorized', detailEmail: 'a@example.com' }];
     const report = await runSync(deps());
-    for (const value of Object.values(report)) expect(typeof value).toBe('number');
+    const { affiliatesListed, affiliatesUpdated, ...counts } = report;
+    for (const value of Object.values(counts)) expect(typeof value).toBe('number');
+    expect(affiliatesListed).toBeNull();
+    expect(affiliatesUpdated).toBe(false);
     expect(JSON.stringify(report)).not.toContain('@');
+  });
+});
+
+describe('lista de afiliados', () => {
+  const link = (id: string) => ({
+    url: `https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=${id}`,
+    mpPlanId: id,
+  });
+  const affiliates = {
+    v: AFFILIATES_VERSION,
+    affiliates: [{ code: 'JOAO', links: { pro: { monthly: link('pm1') } } }],
+  };
+
+  it('assina e publica a lista junto com as licenças, só quando muda', async () => {
+    const first = await runSync(deps({ affiliates }));
+    expect(first).toMatchObject({ affiliatesListed: 1, affiliatesUpdated: true });
+    const file = store.readAffiliates()!;
+    const verified = verifyAffiliates(file.token, keys.publicKey);
+    expect(verified.ok && verified.payload.affiliates[0]!.code).toBe('JOAO');
+
+    store.writes.length = 0;
+    const second = await runSync(deps({ affiliates }));
+    expect(second).toMatchObject({ affiliatesListed: 1, affiliatesUpdated: false });
+    expect(store.writes).toEqual([]);
+
+    const third = await runSync(deps({ affiliates: { v: AFFILIATES_VERSION, affiliates: [] } }));
+    expect(third).toMatchObject({ affiliatesListed: 0, affiliatesUpdated: true });
+  });
+
+  it('lista inválida aborta antes de gravar qualquer arquivo', async () => {
+    mp.subscriptions = [{ id: 'sub-1', planId: PRO_MONTHLY, status: 'authorized', detailEmail: 'a@example.com' }];
+    const broken = {
+      v: AFFILIATES_VERSION,
+      affiliates: [{ code: 'JOAO', links: { pro: { monthly: { url: 'https://golpe.example/', mpPlanId: 'x' } } } }],
+    };
+    await expect(runSync(deps({ affiliates: broken }))).rejects.toThrow(SyncError);
+    expect(store.writes).toEqual([]);
+  });
+
+  it('os planos de afiliado liberam a licença do plano certo', async () => {
+    mp.subscriptions = [{ id: 'sub-1', planId: 'pm1', status: 'authorized', detailEmail: 'indicado@example.com' }];
+    await runSync(deps({ bindings: [...BINDINGS, { planId: 'pm1', plan: 'farm', cycle: 'monthly', affiliate: 'JOAO' }] }));
+    expect(published('indicado@example.com')?.plan).toBe('farm');
   });
 });

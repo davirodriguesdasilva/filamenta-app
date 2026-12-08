@@ -1,8 +1,11 @@
 name: Licenças
 
 # Confere a chave das licenças (license-cli check-key), consulta as assinaturas no Mercado
-# Pago e emite ou renova as licenças (license-cli sync).
+# Pago e emite ou renova as licenças (license-cli sync). Na execução manual, também cadastra
+# ou encerra afiliados (license-cli affiliate-add / affiliate-end) antes do sync.
 # Os segredos LICENSE_PRIVATE_KEY e MP_ACCESS_TOKEN ficam só nos Secrets deste repositório.
+# Os logs deste repositório são públicos: nada de dados pessoais de afiliados aqui. O relatório
+# de comissões roda só no repositório privado.
 
 on:
   schedule:
@@ -15,6 +18,14 @@ on:
         description: 'Simular: consulta o Mercado Pago e mostra as contagens, sem gravar nada'
         type: boolean
         default: false
+      novo_afiliado:
+        description: 'Cadastrar afiliado: código de 3 a 20 letras ou números (ex.: JOAO3D). Cria os planos dele no Mercado Pago, com o mesmo preço.'
+        type: string
+        default: ''
+      encerrar_afiliado:
+        description: 'Encerrar afiliado: código que sai do programa a partir de hoje'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -79,6 +90,37 @@ jobs:
         env:
           LICENSE_PRIVATE_KEY: ${{ secrets.LICENSE_PRIVATE_KEY }}
         run: node dist/cli.js check-key
+
+      # Cadastro e encerramento de afiliados, só na execução manual. Os códigos entram por
+      # variável de ambiente e o license-cli confere o formato antes de usar.
+      # O config/affiliates.json é gravado e enviado já aqui: se o sync falhar depois, os
+      # planos criados no Mercado Pago não ficam sem registro.
+      - name: Afiliados
+        if: >-
+          steps.secrets.outputs.ready == 'true' && github.event_name == 'workflow_dispatch' &&
+          (inputs.novo_afiliado != '' || inputs.encerrar_afiliado != '')
+        working-directory: license-cli
+        env:
+          MP_ACCESS_TOKEN: ${{ secrets.MP_ACCESS_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          NOVO: ${{ inputs.novo_afiliado }}
+          ENCERRAR: ${{ inputs.encerrar_afiliado }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "::warning::Simulação: nenhum afiliado foi cadastrado ou encerrado."
+            exit 0
+          fi
+          if [ -n "$NOVO" ]; then node dist/cli.js affiliate-add --code "$NOVO"; fi
+          if [ -n "$ENCERRAR" ]; then node dist/cli.js affiliate-end --code "$ENCERRAR"; fi
+          git add ../config/affiliates.json
+          if git diff --cached --quiet; then
+            echo "Nada mudou em config/affiliates.json."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -m "Afiliados: cadastro ou encerramento"
+          git push || { git pull --rebase && git push; }
 
       # Falha segura: se o Mercado Pago responder com erro, o comando termina com erro antes
       # de gravar qualquer arquivo, e os passos de commit abaixo não rodam.

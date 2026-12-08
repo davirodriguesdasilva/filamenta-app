@@ -4,17 +4,37 @@
  */
 import { createPublicKey, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  affiliateBindings,
+  brazilDay,
+  publicAffiliates,
+  type AffiliateConfig,
+  type AffiliatesStore,
+} from './affiliates.js';
+import {
+  collectCommissions,
+  formatCents,
+  isMonth,
+  monthLabel,
+  previousMonth,
+  renderCsv,
+  renderMarkdown,
+  type CommissionReport,
+} from './commissions.js';
 import { MercadoPagoProvider } from './mercadopago.js';
-import type { PaymentProvider } from './provider.js';
+import type { AffiliateProvider, PaymentProvider } from './provider.js';
 import { ReadOnlyStore, type LicenseStore } from './store.js';
 import { runSync, type PlanBinding, type SyncReport } from './sync.js';
 import {
+  AFFILIATE_CODE,
   LICENSE_VERSION,
   generateLicenseKeyPair,
   licenseFileHash,
   loadPrivateKey,
   loadPublicKey,
+  normalizeAffiliateCode,
   normalizeEmail,
   signLicense,
   verifyLicense,
@@ -32,10 +52,16 @@ export interface CommandContext {
   /** Chave pública configurada em config/app.json ('' se ainda não houver). */
   publicKey: string;
   bindings: PlanBinding[];
+  /** config/affiliates.json: regra da comissão e afiliados. */
+  affiliates: AffiliatesStore;
   now: () => Date;
   out: (line: string) => void;
   /** Provedor de pagamentos; por padrão o Mercado Pago com MP_ACCESS_TOKEN. */
   provider?: PaymentProvider;
+  /** Provedor para os comandos de afiliados; por padrão o mesmo Mercado Pago. */
+  affiliateProvider?: AffiliateProvider;
+  /** Grava um arquivo do relatório (padrão: disco, criando a pasta). */
+  writeFile?: (path: string, content: string) => void;
 }
 
 export class UsageError extends Error {
@@ -122,6 +148,12 @@ function signingKey(ctx: CommandContext): string {
     );
   }
   return privateKey;
+}
+
+function mercadoPago(ctx: CommandContext): MercadoPagoProvider {
+  const token = ctx.env['MP_ACCESS_TOKEN'];
+  if (!token || token.trim() === '') throw new UsageError('Defina a variável de ambiente MP_ACCESS_TOKEN.');
+  return new MercadoPagoProvider({ accessToken: token });
 }
 
 /** "cliente@example.com" → "c***@example.com": o suficiente para o dono reconhecer. */
@@ -355,6 +387,7 @@ export function formatReport(report: SyncReport): string[] {
     `sem mudança:               ${report.unchanged}`,
     `assinaturas incompletas:   ${report.incomplete}`,
     `bloqueadas por revogação:  ${report.blockedByRevocation}`,
+    `afiliados publicados:      ${report.affiliatesListed ?? '-'}${report.affiliatesUpdated ? ' (lista atualizada)' : ''}`,
   ];
 }
 
@@ -364,15 +397,8 @@ export async function sync(ctx: CommandContext, flags: Flags): Promise<SyncRepor
     return null;
   }
   const privateKey = signingKey(ctx);
-  const provider =
-    ctx.provider ??
-    new MercadoPagoProvider({
-      accessToken: (() => {
-        const token = ctx.env['MP_ACCESS_TOKEN'];
-        if (!token || token.trim() === '') throw new UsageError('Defina a variável de ambiente MP_ACCESS_TOKEN.');
-        return token;
-      })(),
-    });
+  const affiliates = ctx.affiliates.read();
+  const provider = ctx.provider ?? mercadoPago(ctx);
   const dryRun = flags['dry-run'] === true;
   const store = dryRun ? new ReadOnlyStore(ctx.store) : ctx.store;
   const report = await runSync({
@@ -380,10 +406,12 @@ export async function sync(ctx: CommandContext, flags: Flags): Promise<SyncRepor
     store,
     privateKey,
     publicSalt: ctx.publicSalt,
-    bindings: ctx.bindings,
+    // Planos dos afiliados liberam a licença como os padrão, inclusive depois que o afiliado sai.
+    bindings: [...ctx.bindings, ...affiliateBindings(affiliates)],
     now: ctx.now,
     extraDays: SYNC_EXTRA_DAYS,
     newLicenseId: randomUUID,
+    affiliates: publicAffiliates(affiliates, brazilDay(ctx.now())),
   });
   if (dryRun) ctx.out('Simulação (--dry-run): nenhum arquivo foi gravado.');
   for (const line of formatReport(report)) ctx.out(line);
@@ -393,6 +421,116 @@ export async function sync(ctx: CommandContext, flags: Flags): Promise<SyncRepor
     const warning = 'Nenhuma assinatura ativa encontrada. Se há assinantes, confira os IDs dos planos e a API.';
     ctx.out(ctx.env['GITHUB_ACTIONS'] ? `::warning::${warning}` : `Aviso: ${warning}`);
   }
+  return report;
+}
+
+/* ---------- afiliados ---------- */
+
+function affiliateCode(flags: Flags): string {
+  const code = normalizeAffiliateCode(need(flags, 'code'));
+  if (!AFFILIATE_CODE.test(code)) {
+    throw new UsageError('O código do afiliado deve ter de 3 a 20 letras ou números, sem espaços nem acentos.');
+  }
+  return code;
+}
+
+/**
+ * Cadastra um afiliado: cria no Mercado Pago uma cópia de cada plano padrão (mesmo preço e
+ * ciclo) e grava os planos dele em config/affiliates.json. O sync seguinte publica a lista
+ * assinada que o app usa.
+ */
+export async function affiliateAdd(ctx: CommandContext, flags: Flags): Promise<AffiliateConfig> {
+  const code = affiliateCode(flags);
+  const config = ctx.affiliates.read();
+  if (config.affiliates.some((affiliate) => affiliate.code === code)) {
+    throw new UsageError(`O código ${code} já está cadastrado.`);
+  }
+  if (ctx.bindings.length === 0) {
+    throw new UsageError('Preencha antes os IDs dos planos padrão (mpPlanId) em config/plans.json.');
+  }
+  const provider = ctx.affiliateProvider ?? mercadoPago(ctx);
+  const links: AffiliateConfig['links'] = {};
+  const created: string[] = [];
+  try {
+    for (const binding of ctx.bindings) {
+      const copy = await provider.copyPlan(binding.planId, `afiliado:${code}`);
+      created.push(copy.planId);
+      links[binding.plan] = { ...links[binding.plan], [binding.cycle]: { url: copy.url, mpPlanId: copy.planId } };
+    }
+  } catch (error) {
+    if (created.length > 0) {
+      ctx.out(`Planos criados antes da falha (desative no painel do Mercado Pago): ${created.join(', ')}`);
+    }
+    throw error;
+  }
+  const affiliate: AffiliateConfig = { code, since: brazilDay(ctx.now()), until: null, links };
+  ctx.affiliates.write({ ...config, affiliates: [...config.affiliates, affiliate] });
+  ctx.out(
+    `Afiliado ${code} cadastrado, com ${created.length} ${created.length === 1 ? 'plano' : 'planos'} no Mercado Pago.`,
+  );
+  ctx.out('O próximo sync publica a lista assinada; o app passa a aceitar o código depois disso.');
+  return affiliate;
+}
+
+/**
+ * Encerra a participação: o código sai da lista publicada (o app deixa de oferecer os planos
+ * dele) e assinaturas novas deixam de gerar comissão. Quem já assinou continua com a licença.
+ */
+export function affiliateEnd(ctx: CommandContext, flags: Flags): boolean {
+  const code = affiliateCode(flags);
+  const config = ctx.affiliates.read();
+  const affiliate = config.affiliates.find((candidate) => candidate.code === code);
+  if (!affiliate) throw new UsageError(`Nenhum afiliado com o código ${code}.`);
+  if (affiliate.until !== null) {
+    ctx.out(`O afiliado ${code} já estava encerrado desde ${affiliate.until}.`);
+    return false;
+  }
+  const today = brazilDay(ctx.now());
+  ctx.affiliates.write({
+    ...config,
+    affiliates: config.affiliates.map((candidate) =>
+      candidate.code === code ? { ...candidate, until: today < candidate.since ? candidate.since : today } : candidate,
+    ),
+  });
+  ctx.out(`Afiliado ${code} encerrado a partir de hoje. As assinaturas já feitas continuam valendo.`);
+  return true;
+}
+
+/**
+ * Relatório mensal de comissões (Markdown e CSV). Mostra quanto cada afiliado vendeu: rode só
+ * no repositório privado, nunca num workflow do repositório público.
+ */
+export async function commissions(ctx: CommandContext, flags: Flags): Promise<CommissionReport> {
+  const month = typeof flags['month'] === 'string' ? flags['month'].trim() : previousMonth(ctx.now());
+  if (!isMonth(month)) throw new UsageError('Informe o mês como AAAA-MM, por exemplo 2027-01.');
+  const outDir = typeof flags['out'] === 'string' ? flags['out'] : '.';
+  const config = ctx.affiliates.read();
+  const provider = ctx.affiliateProvider ?? mercadoPago(ctx);
+  const report = await collectCommissions({
+    provider,
+    bindings: [...ctx.bindings, ...affiliateBindings(config)],
+    config,
+    month,
+    now: ctx.now(),
+  });
+  const write =
+    ctx.writeFile ??
+    ((path: string, content: string) => {
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(path, content);
+    });
+  const base = join(outDir, `comissoes-${month}`);
+  write(`${base}.md`, renderMarkdown(report));
+  write(`${base}.csv`, renderCsv(report));
+
+  const released = report.totals.reduce((sum, total) => sum + total.releasedCents, 0);
+  const waiting = report.totals.reduce((sum, total) => sum + total.waitingCents, 0);
+  ctx.out(`Comissões de ${monthLabel(month)}:`);
+  ctx.out(`  clientes novos:          ${report.lines.length}`);
+  ctx.out(`  a pagar:                 ${formatCents(released)}`);
+  ctx.out(`  aguardando os 7 dias:    ${formatCents(waiting)}`);
+  ctx.out(`  estornos para conferir:  ${report.reversals.length}`);
+  ctx.out(`Relatório em ${base}.md e ${base}.csv`);
   return report;
 }
 
@@ -414,7 +552,16 @@ Comandos:
           Consulta o Mercado Pago e emite ou renova as licenças em lote.
   check-key
           Confere se a LICENSE_PRIVATE_KEY forma par com a chave pública do app.
+  affiliate-add --code <CODIGO>
+          Cadastra um afiliado: copia cada plano padrão no Mercado Pago (mesmo preço) e grava
+          os planos dele em config/affiliates.json. O sync seguinte publica a lista assinada.
+  affiliate-end --code <CODIGO>
+          Encerra o afiliado: o código sai da lista e assinaturas novas não geram comissão.
+  commissions [--month AAAA-MM] [--out <pasta>]
+          Relatório de comissões do mês (padrão: o mês passado), em Markdown e CSV. Mostra as
+          vendas de cada afiliado: rode só no repositório privado.
 
-Variáveis de ambiente: LICENSE_PRIVATE_KEY (issue, publish, sync, check-key) e MP_ACCESS_TOKEN (sync).
+Variáveis de ambiente: LICENSE_PRIVATE_KEY (issue, publish, sync, check-key) e MP_ACCESS_TOKEN
+(sync, affiliate-add, commissions).
 Os comandos que assinam recusam uma chave privada que não forme par com a chave pública do app.
 `;

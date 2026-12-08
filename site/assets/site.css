@@ -845,6 +845,23 @@ footer .wrap {
   border-left-color: var(--accent);
 }
 
+.referral {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  margin: 0 0 28px;
+}
+
+.referral h3 code {
+  font-size: 0.95em;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+
 .bar span {
   flex: 0 0 0;
 }

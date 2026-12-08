@@ -140,8 +140,19 @@ export function decodeLicense(token: string): LicensePayload | null {
   }
 }
 
-/** Confere formato e assinatura. Não avalia validade, e-mail nem revogação. */
-export function verifyLicense(token: string, publicKey: KeyObject | string): VerifyResult {
+type Signed<T> = { ok: true; payload: T } | { ok: false; reason: VerifyFailure };
+
+/**
+ * Conferência comum aos dois documentos assinados (licença e lista de afiliados): formato,
+ * assinatura sobre `message(primeiro segmento)`, payload e versão.
+ */
+function verifySigned<T extends { v: number }>(
+  token: string,
+  publicKey: KeyObject | string,
+  message: (body: string) => Buffer,
+  isValid: (value: unknown) => value is T,
+  version: number,
+): Signed<T> {
   const parts = token.trim().split('.');
   if (parts.length !== 2) return { ok: false, reason: 'MALFORMED' };
   const body = fromBase64Url(parts[0]);
@@ -162,7 +173,7 @@ export function verifyLicense(token: string, publicKey: KeyObject | string): Ver
 
   let valid: boolean;
   try {
-    valid = cryptoVerify(null, Buffer.from(parts[0], 'ascii'), key, signature);
+    valid = cryptoVerify(null, message(parts[0]), key, signature);
   } catch {
     valid = false;
   }
@@ -174,9 +185,20 @@ export function verifyLicense(token: string, publicKey: KeyObject | string): Ver
   } catch {
     return { ok: false, reason: 'INVALID_PAYLOAD' };
   }
-  if (!isValidPayload(payload)) return { ok: false, reason: 'INVALID_PAYLOAD' };
-  if (payload.v !== LICENSE_VERSION) return { ok: false, reason: 'UNSUPPORTED_VERSION' };
+  if (!isValid(payload)) return { ok: false, reason: 'INVALID_PAYLOAD' };
+  if (payload.v !== version) return { ok: false, reason: 'UNSUPPORTED_VERSION' };
   return { ok: true, payload };
+}
+
+/** Confere formato e assinatura. Não avalia validade, e-mail nem revogação. */
+export function verifyLicense(token: string, publicKey: KeyObject | string): VerifyResult {
+  return verifySigned(
+    token,
+    publicKey,
+    (body) => Buffer.from(body, 'ascii'),
+    isValidPayload,
+    LICENSE_VERSION,
+  );
 }
 
 /**
@@ -247,4 +269,162 @@ export function acceptLicense(
     return { ok: false, reason: 'EMAIL_MISMATCH' };
   }
   return result;
+}
+
+/* ---------- Lista de afiliados ---------- */
+
+/**
+ * Lista pública dos afiliados ativos, com os links de assinatura de cada um. Fica em
+ * `licenses/affiliates.json` como `{ v, token }`, assinada com a MESMA chave das licenças. O
+ * app só abre o link de pagamento de um afiliado quando a assinatura confere: quem conseguisse
+ * editar o arquivo publicado não conseguiria trocar o destino do pagamento.
+ *
+ *   token = base64url(payload JSON) + "." + base64url(assinatura Ed25519)
+ *
+ * A assinatura cobre AFFILIATES_CONTEXT seguido do primeiro segmento. O prefixo separa os dois
+ * usos da chave: uma assinatura de licença nunca vale como lista de afiliados, e vice-versa.
+ */
+export const AFFILIATES_VERSION = 1;
+const AFFILIATES_CONTEXT = 'filamenta/afiliados/v1:';
+
+export type AffiliateCycle = 'monthly' | 'yearly';
+
+export interface AffiliateLink {
+  /** Link de assinatura do plano do afiliado no Mercado Pago. */
+  url: string;
+  /** ID do plano no Mercado Pago (preapproval_plan_id): o mesmo que está no link. */
+  mpPlanId: string;
+}
+
+export interface AffiliateEntry {
+  /** Código que o cliente digita no app: 3 a 20 letras maiúsculas ou números. */
+  code: string;
+  links: Partial<Record<LicensePlan, Partial<Record<AffiliateCycle, AffiliateLink>>>>;
+}
+
+export interface AffiliatesPayload {
+  v: number;
+  affiliates: AffiliateEntry[];
+}
+
+export const AFFILIATE_CODE = /^[A-Z0-9]{3,20}$/;
+
+/** " joao " → "JOAO". Não valida: confira com AFFILIATE_CODE. */
+export function normalizeAffiliateCode(code: string): string {
+  return code.trim().toUpperCase();
+}
+
+const LICENSE_PLANS: LicensePlan[] = ['pro', 'farm'];
+const AFFILIATE_CYCLES: AffiliateCycle[] = ['monthly', 'yearly'];
+const MP_CHECKOUT_HOSTS = new Set(['www.mercadopago.com.br', 'mercadopago.com.br']);
+const MP_PLAN_ID = /^[A-Za-z0-9]{1,64}$/;
+
+/** true se o link é https, do Mercado Pago e leva ao plano informado. */
+export function isMercadoPagoPlanLink(url: string, mpPlanId: string): boolean {
+  if (!MP_PLAN_ID.test(mpPlanId)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return (
+    parsed.protocol === 'https:' &&
+    parsed.username === '' &&
+    parsed.password === '' &&
+    parsed.port === '' &&
+    MP_CHECKOUT_HOSTS.has(parsed.hostname) &&
+    parsed.searchParams.get('preapproval_plan_id') === mpPlanId
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isValidAffiliateEntry(value: unknown): value is AffiliateEntry {
+  if (!isRecord(value)) return false;
+  if (typeof value['code'] !== 'string' || !AFFILIATE_CODE.test(value['code'])) return false;
+  const links = value['links'];
+  if (!isRecord(links)) return false;
+  for (const [plan, cycles] of Object.entries(links)) {
+    if (!(LICENSE_PLANS as string[]).includes(plan) || !isRecord(cycles)) return false;
+    for (const [cycle, link] of Object.entries(cycles)) {
+      if (!(AFFILIATE_CYCLES as string[]).includes(cycle) || !isRecord(link)) return false;
+      const url = link['url'];
+      const mpPlanId = link['mpPlanId'];
+      if (typeof url !== 'string' || typeof mpPlanId !== 'string') return false;
+      if (!isMercadoPagoPlanLink(url, mpPlanId)) return false;
+    }
+  }
+  return true;
+}
+
+export function isValidAffiliatesPayload(value: unknown): value is AffiliatesPayload {
+  if (!isRecord(value) || typeof value['v'] !== 'number') return false;
+  const list = value['affiliates'];
+  if (!Array.isArray(list) || !list.every(isValidAffiliateEntry)) return false;
+  const codes = (list as AffiliateEntry[]).map((entry) => entry.code);
+  return new Set(codes).size === codes.length;
+}
+
+/** Só os campos conhecidos, em ordem estável: o mesmo conteúdo gera sempre o mesmo token. */
+function normalizeAffiliates(payload: AffiliatesPayload): AffiliatesPayload {
+  const affiliates = payload.affiliates.map((entry) => {
+    const links: AffiliateEntry['links'] = {};
+    for (const plan of LICENSE_PLANS) {
+      const kept: Partial<Record<AffiliateCycle, AffiliateLink>> = {};
+      for (const cycle of AFFILIATE_CYCLES) {
+        const link = entry.links[plan]?.[cycle];
+        if (link) kept[cycle] = { url: link.url, mpPlanId: link.mpPlanId };
+      }
+      if (Object.keys(kept).length > 0) links[plan] = kept;
+    }
+    return { code: entry.code, links };
+  });
+  affiliates.sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
+  return { v: payload.v, affiliates };
+}
+
+function affiliatesMessage(body: string): Buffer {
+  return Buffer.from(`${AFFILIATES_CONTEXT}${body}`, 'ascii');
+}
+
+/** Assina a lista de afiliados e devolve o token. */
+export function signAffiliates(payload: AffiliatesPayload, privateKey: KeyObject | string): string {
+  const normalized = normalizeAffiliates(payload);
+  if (!isValidAffiliatesPayload(normalized)) throw new Error('Lista de afiliados inválida');
+  const key = typeof privateKey === 'string' ? loadPrivateKey(privateKey) : privateKey;
+  const body = toBase64Url(Buffer.from(JSON.stringify(normalized), 'utf8'));
+  const signature = cryptoSign(null, affiliatesMessage(body), key);
+  return `${body}.${toBase64Url(signature)}`;
+}
+
+export type AffiliatesVerifyResult =
+  { ok: true; payload: AffiliatesPayload } | { ok: false; reason: VerifyFailure };
+
+/** Confere formato e assinatura da lista de afiliados. */
+export function verifyAffiliates(
+  token: string,
+  publicKey: KeyObject | string,
+): AffiliatesVerifyResult {
+  return verifySigned(
+    token,
+    publicKey,
+    affiliatesMessage,
+    isValidAffiliatesPayload,
+    AFFILIATES_VERSION,
+  );
+}
+
+/** Link do afiliado para o plano e o ciclo, ou null se ele não tiver esse plano. */
+export function findAffiliateLink(
+  payload: AffiliatesPayload,
+  code: string,
+  plan: LicensePlan,
+  cycle: AffiliateCycle,
+): AffiliateLink | null {
+  const wanted = normalizeAffiliateCode(code);
+  const entry = payload.affiliates.find((affiliate) => affiliate.code === wanted);
+  return entry?.links[plan]?.[cycle] ?? null;
 }

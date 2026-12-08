@@ -1,0 +1,6 @@
+{
+  "_comentario": "Programa de afiliados. Gerenciado pelo license-cli (affiliate-add e affiliate-end, pelo workflow Licenças). Arquivo público: nunca coloque aqui nome, e-mail, CPF ou chave Pix de afiliado.",
+  "commissionPercent": 40,
+  "holdDays": 7,
+  "affiliates": []
+}

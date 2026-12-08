@@ -1,7 +1,8 @@
 /**
  * Configuração pública do repositório: `config/plans.json` (planos e IDs do Mercado Pago) e
- * `config/app.json` (sal público e chave PÚBLICA das licenças). Os dois arquivos são cópias
- * geradas a partir do repositório do app; nenhum deles contém segredo.
+ * `config/app.json` (sal público e chave PÚBLICA das licenças), cópias geradas a partir do
+ * repositório do app, e `config/affiliates.json` (programa de afiliados), que é deste
+ * repositório. Nenhum deles contém segredo.
  */
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -49,6 +50,7 @@ export function planBindings(plansConfig: unknown): PlanBinding[] {
 
 export interface PublicConfig {
   licensesDir: string;
+  affiliatesPath: string;
   publicSalt: string;
   /** Chave pública embutida no app ('' enquanto o dono não gerar o par de chaves). */
   publicKey: string;
@@ -62,6 +64,7 @@ export function loadPublicConfig(root: string = repoRoot()): PublicConfig {
   const key = app['licensePublicKey'];
   return {
     licensesDir: join(root, 'licenses'),
+    affiliatesPath: join(root, 'config', 'affiliates.json'),
     publicSalt: typeof salt === 'string' ? salt : '',
     publicKey: typeof key === 'string' ? key : '',
     bindings: planBindings(plans),

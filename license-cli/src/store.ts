@@ -1,5 +1,6 @@
 /**
- * Pasta `licenses/`: um arquivo `<hash>.json` por cliente e o `revoked.json`.
+ * Pasta `licenses/`: um arquivo `<hash>.json` por cliente, o `revoked.json` e o
+ * `affiliates.json` (lista assinada dos afiliados).
  * O nome do arquivo é o sha256 de "e-mail:sal", então a pasta publicada não expõe e-mails.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -17,6 +18,9 @@ export interface LicenseStore {
   readRevoked(): string[];
   /** Devolve false se a licença já estava revogada. */
   addRevoked(licenseId: string): boolean;
+  /** Lista assinada dos afiliados (`{ v, token }`), ou null se ainda não existe. */
+  readAffiliates(): LicenseFile | null;
+  writeAffiliates(file: LicenseFile): void;
 }
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -70,12 +74,23 @@ export class FileLicenseStore implements LicenseStore {
     writeFileSync(join(this.dir, 'revoked.json'), serialize({ revoked: [...current, id].sort() }));
     return true;
   }
+
+  readAffiliates(): LicenseFile | null {
+    const path = join(this.dir, 'affiliates.json');
+    return existsSync(path) ? parseLicenseFile(readJson(path)) : null;
+  }
+
+  writeAffiliates(file: LicenseFile): void {
+    mkdirSync(this.dir, { recursive: true });
+    writeFileSync(join(this.dir, 'affiliates.json'), serialize({ v: file.v, token: file.token }));
+  }
 }
 
 /** Armazenamento em memória, para os testes e para o `--dry-run`. */
 export class MemoryLicenseStore implements LicenseStore {
   readonly files = new Map<string, LicenseFile>();
   readonly writes: string[] = [];
+  affiliates: LicenseFile | null = null;
   private revoked: string[];
 
   constructor(initial: { files?: Record<string, LicenseFile>; revoked?: string[] } = {}) {
@@ -103,6 +118,15 @@ export class MemoryLicenseStore implements LicenseStore {
     this.revoked = [...this.revoked, licenseId].sort();
     return true;
   }
+
+  readAffiliates(): LicenseFile | null {
+    return this.affiliates;
+  }
+
+  writeAffiliates(file: LicenseFile): void {
+    this.affiliates = file;
+    this.writes.push('affiliates');
+  }
 }
 
 /** Lê os arquivos reais, mas não grava nada: usado pelo `sync --dry-run`. */
@@ -120,5 +144,11 @@ export class ReadOnlyStore implements LicenseStore {
   }
   addRevoked(): boolean {
     return false;
+  }
+  readAffiliates(): LicenseFile | null {
+    return this.inner.readAffiliates();
+  }
+  writeAffiliates(): void {
+    this.wouldWrite.push('affiliates');
   }
 }

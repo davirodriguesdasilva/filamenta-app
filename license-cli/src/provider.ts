@@ -32,6 +32,48 @@ export interface PaymentProvider {
   listActiveSubscriptions(planId: string): Promise<ProviderListing>;
 }
 
+/* ---------- Afiliados ---------- */
+
+/** Plano criado para um afiliado: o ID e o link de assinatura dele. */
+export interface PlanCopy {
+  planId: string;
+  url: string;
+}
+
+/** Assinatura de qualquer situação (ativa, cancelada, pausada...), sem dados pessoais. */
+export interface SubscriptionRecord {
+  id: string;
+  planId: string;
+  /** Situação no provedor, como ele informa. */
+  status: string;
+  /** Identificador da conta de quem paga ('' se o provedor não informar). Não é o e-mail. */
+  payerId: string;
+  /** Quando a assinatura foi criada (ISO 8601). */
+  createdAt: string;
+}
+
+/** Pagamento de uma assinatura. */
+export interface PaymentRecord {
+  id: string;
+  /** Situação atual: "approved", "refunded", "charged_back", "in_mediation"... */
+  status: string;
+  amountCents: number;
+  /** Quando foi aprovado (ISO 8601). Continua preenchido se depois houver estorno. */
+  approvedAt: string;
+}
+
+export interface AffiliateProvider {
+  /**
+   * Cria um plano igual ao modelo (preço, ciclo, meios de pagamento, textos) e devolve o ID e
+   * o link de assinatura dele. `reference` identifica o afiliado no painel do provedor.
+   */
+  copyPlan(templatePlanId: string, reference: string): Promise<PlanCopy>;
+  /** Todas as assinaturas do plano, em qualquer situação. */
+  listSubscriptions(planId: string): Promise<SubscriptionRecord[]>;
+  /** Primeiro pagamento aprovado da assinatura (mesmo que estornado depois), ou null. */
+  firstPayment(subscriptionId: string): Promise<PaymentRecord | null>;
+}
+
 /** Falha ao consultar o provedor. A mensagem nunca contém e-mails, tokens ou segredos. */
 export class ProviderError extends Error {
   constructor(message: string) {

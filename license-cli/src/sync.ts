@@ -10,17 +10,22 @@
  *  - sem e-mails publicados: o arquivo e o token levam só o hash do e-mail do pagador;
  *  - assinatura cancelada ou pausada simplesmente deixa de ser renovada: a licença vence
  *    sozinha no fim do período pago;
- *  - licença revogada pelo dono (`revoke`) não é reemitida automaticamente.
+ *  - licença revogada pelo dono (`revoke`) não é reemitida automaticamente;
+ *  - a lista de afiliados ativos é assinada e publicada em licenses/affiliates.json, também só
+ *    quando muda (a assinatura Ed25519 é determinística: mesmo conteúdo, mesmo token).
  */
 import { createPublicKey, type KeyObject } from 'node:crypto';
 import { ProviderError, type ActiveSubscription, type PaymentProvider } from './provider.js';
 import type { LicenseStore } from './store.js';
 import {
+  AFFILIATES_VERSION,
   LICENSE_VERSION,
   licenseFileHash,
   loadPrivateKey,
+  signAffiliates,
   signLicense,
   verifyLicense,
+  type AffiliatesPayload,
   type LicensePayload,
   type LicensePlan,
 } from './vendor/license-format.js';
@@ -30,6 +35,8 @@ export interface PlanBinding {
   planId: string;
   plan: LicensePlan;
   cycle: 'monthly' | 'yearly';
+  /** Código do afiliado dono do plano (planos padrão não têm). */
+  affiliate?: string;
 }
 
 export interface SyncDeps {
@@ -44,6 +51,8 @@ export interface SyncDeps {
   /** Dias de folga somados à data da próxima cobrança. */
   extraDays: number;
   newLicenseId: () => string;
+  /** Lista pública de afiliados a assinar e publicar (omitida: o arquivo não é tocado). */
+  affiliates?: AffiliatesPayload;
 }
 
 export interface SyncReport {
@@ -59,6 +68,10 @@ export interface SyncReport {
   incomplete: number;
   /** Pagadores com licença revogada: não reemitidas. */
   blockedByRevocation: number;
+  /** Afiliados na lista publicada (null quando a lista não foi tratada). */
+  affiliatesListed: number | null;
+  /** A lista de afiliados mudou e foi gravada. */
+  affiliatesUpdated: boolean;
 }
 
 export class SyncError extends Error {
@@ -117,6 +130,8 @@ export async function runSync(deps: SyncDeps): Promise<SyncReport> {
     unchanged: 0,
     incomplete: 0,
     blockedByRevocation: 0,
+    affiliatesListed: null,
+    affiliatesUpdated: false,
   };
 
   let privateKey: KeyObject;
@@ -196,7 +211,24 @@ export async function runSync(deps: SyncDeps): Promise<SyncReport> {
     else report.issued += 1;
   }
 
+  // Lista de afiliados: assinada agora, gravada junto com as licenças.
+  let affiliatesToken: string | null = null;
+  if (deps.affiliates) {
+    let token: string;
+    try {
+      token = signAffiliates(deps.affiliates, privateKey);
+    } catch {
+      throw new SyncError('Lista de afiliados inválida: confira config/affiliates.json.');
+    }
+    report.affiliatesListed = deps.affiliates.affiliates.length;
+    if (deps.store.readAffiliates()?.token !== token) affiliatesToken = token;
+  }
+
   // 4. Só agora grava.
   for (const { hash, token } of pending) deps.store.write(hash, { v: LICENSE_VERSION, token });
+  if (affiliatesToken !== null) {
+    deps.store.writeAffiliates({ v: AFFILIATES_VERSION, token: affiliatesToken });
+    report.affiliatesUpdated = true;
+  }
   return report;
 }

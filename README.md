@@ -123,7 +123,8 @@ O workflow **Licenças** roda a cada 2 horas e também pode ser iniciado à mão
 1. consulta as assinaturas de cada plano no Mercado Pago, percorrendo todas as páginas;
 2. considera ativas as que estão com status autorizado;
 3. emite o token com validade = data da próxima cobrança + 3 dias;
-4. grava `licenses/<hash>.json` só quando algo mudou, faz commit e publica no Pages.
+4. grava `licenses/<hash>.json` só quando algo mudou, faz commit e publica no Pages;
+5. publica em `licenses/affiliates.json` a lista assinada dos códigos de afiliados ativos, quando ela muda.
 
 Regras que o código garante e os testes cobrem:
 
@@ -138,6 +139,22 @@ Regras que o código garante e os testes cobrem:
 Sem `LICENSE_PRIVATE_KEY`, o workflow termina com um aviso e não faz nada. Com ela e sem `MP_ACCESS_TOKEN`, só confere a chave e avisa que nada foi sincronizado. Se a execução encontrar zero assinaturas ativas, ela registra um aviso: pode ser verdade ou sinal de que a API mudou.
 
 O GitHub desliga workflows agendados de repositórios públicos depois de 60 dias sem atividade. O último passo do workflow reativa o próprio agendamento pela API a cada execução. Esse passo ainda não foi observado em um período longo sem commits: se um dia o agendamento aparecer desligado em _Actions_, basta clicar em _Enable workflow_.
+
+## Afiliados
+
+Cada afiliado tem um código e planos próprios no Mercado Pago, cópias dos planos padrão com o mesmo preço. Pelo workflow **Licenças** (_Run workflow_):
+
+- **Cadastrar afiliado:** cria os planos do código no Mercado Pago e grava `config/affiliates.json`;
+- **Encerrar afiliado:** o código sai da lista a partir de hoje. As assinaturas já feitas continuam liberando licenças.
+
+O `sync` da mesma execução publica a lista assinada, que o app confere antes de aceitar um código. Este repositório é público: `config/affiliates.json` e os logs só têm códigos, datas e links de planos, nunca dados pessoais de afiliados. O relatório de comissões (`commissions`) mostra as vendas de cada afiliado e por isso roda só no repositório privado.
+
+Pela linha de comando, dentro de `license-cli/`, com `MP_ACCESS_TOKEN` no ambiente:
+
+```powershell
+node dist/cli.js affiliate-add --code JOAO3D
+node dist/cli.js affiliate-end --code JOAO3D
+```
 
 ## Operações manuais
 
