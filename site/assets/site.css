@@ -806,6 +806,12 @@ footer .wrap {
   flex-wrap: wrap;
 }
 
+footer .supplier {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.85rem;
+}
+
 [hidden] {
   display: none !important;
 }
