@@ -9,8 +9,10 @@
  *  - GET /authorized_payments/search?preapproval_id=…  → faturas, cada uma com payment.id e payment.status;
  *  - GET /v1/payments/{id}                             → pagamento, com payer.email,
  *    status, date_approved e transaction_amount;
- *  - GET /preapproval_plan/{id} e POST /preapproval_plan → plano de assinatura (afiliados): o
- *    POST devolve id e init_point, o link de assinatura do plano.
+ *  - GET /preapproval_plan/{id} e POST /preapproval_plan → plano de assinatura (afiliados e
+ *    planos padrão): o POST devolve id e init_point, o link de assinatura do plano;
+ *  - GET /preapproval_plan/search → planos da conta, com paginação offset/limit; cada item traz
+ *    id, status ("active" ou "canceled"), external_reference, auto_recurring e init_point.
  *
  * Por isso o e-mail é procurado em cascata: no item da busca, no detalhe da assinatura e, por
  * último, no pagador de um pagamento aprovado daquela assinatura.
@@ -30,9 +32,12 @@ import {
   ProviderError,
   type ActiveSubscription,
   type AffiliateProvider,
+  type NewPlan,
   type PaymentProvider,
   type PaymentRecord,
   type PlanCopy,
+  type PlanProvider,
+  type PlanRecord,
   type ProviderListing,
   type SubscriptionRecord,
 } from './provider.js';
@@ -100,7 +105,7 @@ function isoOrEmpty(value: unknown): string {
   return raw === '' || Number.isNaN(time) ? '' : new Date(time).toISOString();
 }
 
-export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider {
+export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider, PlanProvider {
   readonly name = 'mercadopago';
   private readonly accessToken: string;
   private readonly fetchImpl: FetchLike;
@@ -290,7 +295,11 @@ export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider {
     if (isObject(template['payment_methods_allowed'])) {
       payload['payment_methods_allowed'] = template['payment_methods_allowed'];
     }
-    const created = await this.post('/preapproval_plan', payload);
+    return this.createdPlan(await this.post('/preapproval_plan', payload));
+  }
+
+  /** ID e link de um plano recém-criado; recusa link que não seja de assinatura do Mercado Pago. */
+  private createdPlan(created: Json): PlanCopy {
     const planId = text(created['id']);
     const url = text(created['init_point']);
     if (planId === '' || !isMercadoPagoPlanLink(url, planId)) {
@@ -299,6 +308,55 @@ export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider {
       );
     }
     return { planId, url };
+  }
+
+  /* ---------- Planos padrão ---------- */
+
+  async listPlans(): Promise<PlanRecord[]> {
+    const plans: PlanRecord[] = [];
+    // A situação não vai como filtro (a documentação não deixa claro onde ela entra na busca):
+    // todos os planos são lidos e quem chama confere o status.
+    await this.eachResult('/preapproval_plan/search', {}, (raw, id) => {
+      const recurring = isObject(raw['auto_recurring']) ? raw['auto_recurring'] : {};
+      const frequency = Number(recurring['frequency']);
+      const amount = Number(recurring['transaction_amount']);
+      const link = text(raw['init_point']);
+      plans.push({
+        planId: id,
+        url: isMercadoPagoPlanLink(link, id) ? link : '',
+        reference: text(raw['external_reference']),
+        status: text(raw['status']),
+        months:
+          text(recurring['frequency_type']) === 'months' && Number.isInteger(frequency) && frequency > 0
+            ? frequency
+            : null,
+        amountCents:
+          text(recurring['currency_id']) === 'BRL' && Number.isFinite(amount) && amount > 0
+            ? Math.round(amount * 100)
+            : null,
+      });
+    });
+    return plans;
+  }
+
+  async createPlan(plan: NewPlan): Promise<PlanCopy> {
+    if (!Number.isInteger(plan.months) || plan.months < 1 || !Number.isInteger(plan.amountCents) || plan.amountCents < 1) {
+      throw new ProviderError('Plano inválido: ciclo ou valor fora do esperado.');
+    }
+    // Sem free_trial (o app já dá o período de teste) e sem billing_day: a cobrança cai no dia
+    // da assinatura, sem valor proporcional.
+    const created = await this.post('/preapproval_plan', {
+      reason: plan.reason,
+      auto_recurring: {
+        frequency: plan.months,
+        frequency_type: 'months',
+        transaction_amount: plan.amountCents / 100,
+        currency_id: 'BRL',
+      },
+      back_url: plan.backUrl,
+      external_reference: plan.reference,
+    });
+    return this.createdPlan(created);
   }
 
   async listSubscriptions(planId: string): Promise<SubscriptionRecord[]> {

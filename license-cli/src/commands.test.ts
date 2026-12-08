@@ -11,15 +11,25 @@ import {
   keygen,
   maskEmail,
   parseArgs,
+  plansCreate,
   publish,
   revoke,
+  standardPlanReference,
   sync,
   verify,
   type CommandContext,
   type KeygenDeps,
 } from './commands.js';
 import { MemoryAffiliatesStore } from './affiliates.js';
-import { ProviderError, type AffiliateProvider, type PaymentProvider } from './provider.js';
+import type { PlanSpec } from './config.js';
+import {
+  ProviderError,
+  type AffiliateProvider,
+  type NewPlan,
+  type PaymentProvider,
+  type PlanProvider,
+  type PlanRecord,
+} from './provider.js';
 import { MemoryLicenseStore } from './store.js';
 import type { PlanBinding } from './sync.js';
 import {
@@ -35,6 +45,13 @@ const keys = generateLicenseKeyPair();
 const SALT = 'sal-de-teste';
 const NOW = new Date('2026-12-07T12:00:00.000Z');
 const BINDINGS: PlanBinding[] = [{ planId: 'plano-pro', plan: 'pro', cycle: 'monthly' }];
+const PAGES = 'https://davirodriguesdasilva.github.io/filamenta-app';
+const SPECS: PlanSpec[] = [
+  { plan: 'pro', cycle: 'monthly', name: 'Pro', priceCents: 1990, planId: '', url: '' },
+  { plan: 'pro', cycle: 'yearly', name: 'Pro', priceCents: 17900, planId: '', url: '' },
+  { plan: 'farm', cycle: 'monthly', name: 'Farm', priceCents: 3990, planId: '', url: '' },
+  { plan: 'farm', cycle: 'yearly', name: 'Farm', priceCents: 35900, planId: '', url: '' },
+];
 
 let store: MemoryLicenseStore;
 let lines: string[];
@@ -51,6 +68,8 @@ function context(overrides: Partial<CommandContext> = {}): CommandContext {
     publicSalt: SALT,
     publicKey: keys.publicKey,
     bindings: BINDINGS,
+    plans: SPECS,
+    pagesBaseUrl: PAGES,
     affiliates: new MemoryAffiliatesStore(),
     now: () => NOW,
     out: (line) => lines.push(line),
@@ -466,7 +485,7 @@ describe('sync', () => {
 
 describe('ajuda', () => {
   it('lista todos os comandos', () => {
-    for (const command of ['keygen', 'issue', 'verify', 'publish', 'revoke', 'sync', 'check-key']) {
+    for (const command of ['keygen', 'issue', 'verify', 'publish', 'revoke', 'sync', 'check-key', 'plans-create']) {
       expect(HELP).toContain(command);
     }
   });
@@ -590,5 +609,135 @@ describe('afiliados', () => {
       'AAAA-MM',
     );
     await expect(commissions(context({ affiliates, env: {} }), { month: '2026-11' })).rejects.toThrow('MP_ACCESS_TOKEN');
+  });
+});
+
+describe('planos padrão', () => {
+  const link = (id: string) => `https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=${id}`;
+  const record = (planId: string, reference: string, extra: Partial<PlanRecord> = {}): PlanRecord => ({
+    planId,
+    url: link(planId),
+    reference,
+    status: 'active',
+    months: reference.includes(':yearly:') ? 12 : 1,
+    amountCents: Number(reference.split(':').pop()),
+    ...extra,
+  });
+
+  /** Mercado Pago em memória: devolve os planos dados e numera os criados. */
+  function planner(existing: PlanRecord[] = [], failOn?: string) {
+    const created: NewPlan[] = [];
+    let listed = 0;
+    const provider: PlanProvider = {
+      listPlans: () => {
+        listed += 1;
+        return Promise.resolve(existing);
+      },
+      createPlan: (plan) => {
+        if (plan.reference === failOn) {
+          return Promise.reject(new ProviderError('Mercado Pago: HTTP 500 em /preapproval_plan.'));
+        }
+        created.push(plan);
+        const planId = `novo${created.length}`;
+        return Promise.resolve({ planId, url: link(planId) });
+      },
+    };
+    return { provider, created, listed: () => listed };
+  }
+
+  /** O bloco JSON que o comando imprime no fim. */
+  const printedCheckout = (): unknown => JSON.parse(lines.slice(lines.indexOf('{')).join('\n'));
+
+  it('cria os quatro planos com o preço do app e imprime o bloco para config/plans.json', async () => {
+    const { provider, created } = planner();
+    const result = await plansCreate(context({ planProvider: provider }), {});
+
+    const back = `${PAGES}/obrigado.html`;
+    expect(created).toEqual([
+      { reason: 'Filamenta Pro mensal', months: 1, amountCents: 1990, backUrl: back, reference: 'filamenta:pro:monthly:1990' },
+      { reason: 'Filamenta Pro anual', months: 12, amountCents: 17900, backUrl: back, reference: 'filamenta:pro:yearly:17900' },
+      { reason: 'Filamenta Farm mensal', months: 1, amountCents: 3990, backUrl: back, reference: 'filamenta:farm:monthly:3990' },
+      { reason: 'Filamenta Farm anual', months: 12, amountCents: 35900, backUrl: back, reference: 'filamenta:farm:yearly:35900' },
+    ]);
+    expect(result.map((plan) => plan.origin)).toEqual(['created', 'created', 'created', 'created']);
+    expect(output()).toContain('Pro mensal (R$ 19,90 por mês): criado (novo1).');
+    expect(output()).toContain('Farm anual (R$ 359,00 por ano): criado (novo4).');
+    expect(printedCheckout()).toEqual({
+      pro: { monthly: { url: link('novo1'), mpPlanId: 'novo1' }, yearly: { url: link('novo2'), mpPlanId: 'novo2' } },
+      farm: { monthly: { url: link('novo3'), mpPlanId: 'novo3' }, yearly: { url: link('novo4'), mpPlanId: 'novo4' } },
+    });
+  });
+
+  it('não duplica: pula os configurados e reaproveita os ativos com a mesma referência e o mesmo preço', async () => {
+    const plans = SPECS.map((spec, index) =>
+      index === 0 ? { ...spec, planId: 'configurado', url: link('configurado') } : spec,
+    );
+    const { provider, created } = planner([
+      record('antigo', 'filamenta:pro:yearly:17900'),
+      record('segundo', 'filamenta:pro:yearly:17900'),
+      record('cancelado', 'filamenta:farm:monthly:3990', { status: 'canceled' }),
+      record('preco-velho', 'filamenta:farm:yearly:29900'),
+      record('afiliado', 'afiliado:JOAO', { months: 12, amountCents: 35900 }),
+    ]);
+    const result = await plansCreate(context({ plans, planProvider: provider }), {});
+
+    expect(result.map(({ planId, origin }) => [planId, origin])).toEqual([
+      ['configurado', 'configured'],
+      ['antigo', 'found'],
+      ['novo1', 'created'],
+      ['novo2', 'created'],
+    ]);
+    expect(created.map((plan) => plan.reference)).toEqual(['filamenta:farm:monthly:3990', 'filamenta:farm:yearly:35900']);
+    expect(output()).toContain('Pro mensal (R$ 19,90 por mês): já está em config/plans.json (configurado).');
+    expect(output()).toContain('Pro anual (R$ 179,00 por ano): já existia no Mercado Pago (antigo).');
+    expect(output()).toContain('para desativar no painel: segundo');
+  });
+
+  it('com --dry-run consulta o Mercado Pago e não cria nada', async () => {
+    const { provider, created, listed } = planner([record('antigo', 'filamenta:pro:monthly:1990')]);
+    const result = await plansCreate(context({ planProvider: provider }), { 'dry-run': true });
+
+    expect(listed()).toBe(1);
+    expect(created).toEqual([]);
+    expect(result.map((plan) => plan.origin)).toEqual(['found']);
+    expect(output()).toContain('Simulação (--dry-run)');
+    expect(output()).toContain('Pro anual (R$ 179,00 por ano): seria criado.');
+    expect(printedCheckout()).toEqual({ pro: { monthly: { url: link('antigo'), mpPlanId: 'antigo' } } });
+
+    lines = [];
+    await plansCreate(context({ planProvider: planner().provider }), { 'dry-run': true });
+    expect(output()).not.toContain('config/plans.json do repositório do app');
+  });
+
+  it('com tudo configurado, nem consulta o Mercado Pago', async () => {
+    const plans = SPECS.map((spec) => ({ ...spec, planId: `id-${spec.plan}-${spec.cycle}`, url: link(`id-${spec.plan}-${spec.cycle}`) }));
+    const result = await plansCreate(context({ plans, env: {} }), {});
+    expect(result.every((plan) => plan.origin === 'configured')).toBe(true);
+  });
+
+  it('recusa configuração incompleta, token ausente e plano reaproveitável diferente do esperado', async () => {
+    const { provider } = planner();
+    for (const pagesBaseUrl of ['', 'http://inseguro.example.com', 'não é endereço']) {
+      await expect(plansCreate(context({ pagesBaseUrl, planProvider: provider }), {})).rejects.toThrow('pagesBaseUrl');
+    }
+    await expect(plansCreate(context({ plans: [], planProvider: provider }), {})).rejects.toThrow('Nenhum plano pago');
+    const noPrice = SPECS.map((spec, index) => (index === 1 ? { ...spec, priceCents: null } : spec));
+    await expect(plansCreate(context({ plans: noPrice, planProvider: provider }), {})).rejects.toThrow(
+      'Falta o preço do plano Pro anual',
+    );
+    await expect(plansCreate(context({ env: {} }), {})).rejects.toThrow('MP_ACCESS_TOKEN');
+
+    const wrongCycle = planner([record('estranho', 'filamenta:pro:monthly:1990', { months: 12 })]);
+    await expect(plansCreate(context({ planProvider: wrongCycle.provider }), {})).rejects.toThrow('outro valor ou ciclo');
+    expect(wrongCycle.created).toEqual([]);
+    const noLink = planner([record('sem-link', 'filamenta:pro:monthly:1990', { url: '' })]);
+    await expect(plansCreate(context({ planProvider: noLink.provider }), {})).rejects.toThrow('não informou o link');
+  });
+
+  it('se a criação falha no meio, lista os planos já criados e pede para rodar de novo', async () => {
+    const { provider, created } = planner([], standardPlanReference('farm', 'monthly', 3990));
+    await expect(plansCreate(context({ planProvider: provider }), {})).rejects.toThrow('HTTP 500');
+    expect(created).toHaveLength(2);
+    expect(output()).toContain('Planos criados antes da falha: novo1, novo2. Rode de novo');
   });
 });

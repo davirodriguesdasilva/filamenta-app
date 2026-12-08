@@ -1,8 +1,9 @@
 name: Licenças
 
 # Confere a chave das licenças (license-cli check-key), consulta as assinaturas no Mercado
-# Pago e emite ou renova as licenças (license-cli sync). Na execução manual, também cadastra
-# ou encerra afiliados (license-cli affiliate-add / affiliate-end) antes do sync.
+# Pago e emite ou renova as licenças (license-cli sync). Na execução manual, também cria os
+# planos padrão (license-cli plans-create) e cadastra ou encerra afiliados (license-cli
+# affiliate-add / affiliate-end) antes do sync.
 # Os segredos LICENSE_PRIVATE_KEY e MP_ACCESS_TOKEN ficam só nos Secrets deste repositório.
 # Os logs deste repositório são públicos: nada de dados pessoais de afiliados aqui. O relatório
 # de comissões roda só no repositório privado.
@@ -16,6 +17,10 @@ on:
     inputs:
       dry_run:
         description: 'Simular: consulta o Mercado Pago e mostra as contagens, sem gravar nada'
+        type: boolean
+        default: false
+      criar_planos:
+        description: 'Criar os planos padrão (Pro e Farm, mensal e anual) que ainda não têm ID em config/plans.json e mostrar os IDs e os links. Rodar de novo não duplica.'
         type: boolean
         default: false
       novo_afiliado:
@@ -90,6 +95,31 @@ jobs:
         env:
           LICENSE_PRIVATE_KEY: ${{ secrets.LICENSE_PRIVATE_KEY }}
         run: node dist/cli.js check-key
+
+      # Planos padrão, só na execução manual. Os IDs e os links (públicos, como em
+      # config/plans.json) vão para o log e para o resumo da execução; quem grava
+      # config/plans.json é o repositório do app (npm run sync:public). Com "Simular", só consulta.
+      - name: Planos padrão
+        if: >-
+          steps.secrets.outputs.ready == 'true' && github.event_name == 'workflow_dispatch' &&
+          inputs.criar_planos
+        working-directory: license-cli
+        env:
+          MP_ACCESS_TOKEN: ${{ secrets.MP_ACCESS_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then args=(--dry-run); else args=(); fi
+          out="$RUNNER_TEMP/planos.txt"
+          status=0
+          node dist/cli.js plans-create "${args[@]}" > "$out" || status=$?
+          cat "$out"
+          {
+            echo '### Planos padrão no Mercado Pago'
+            echo '```'
+            grep -v '^::' "$out" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
       # Cadastro e encerramento de afiliados, só na execução manual. Os códigos entram por
       # variável de ambiente e o license-cli confere o formato antes de usar.

@@ -23,8 +23,9 @@ import {
   renderMarkdown,
   type CommissionReport,
 } from './commissions.js';
+import type { PlanSpec } from './config.js';
 import { MercadoPagoProvider } from './mercadopago.js';
-import type { AffiliateProvider, PaymentProvider } from './provider.js';
+import type { AffiliateProvider, PaymentProvider, PlanProvider } from './provider.js';
 import { ReadOnlyStore, type LicenseStore } from './store.js';
 import { runSync, type PlanBinding, type SyncReport } from './sync.js';
 import {
@@ -52,6 +53,10 @@ export interface CommandContext {
   /** Chave pública configurada em config/app.json ('' se ainda não houver). */
   publicKey: string;
   bindings: PlanBinding[];
+  /** Planos pagos de config/plans.json, com preço e o que já está preenchido. */
+  plans: PlanSpec[];
+  /** Endereço do site (config/app.json), base da página de volta depois da assinatura. */
+  pagesBaseUrl: string;
   /** config/affiliates.json: regra da comissão e afiliados. */
   affiliates: AffiliatesStore;
   now: () => Date;
@@ -60,6 +65,8 @@ export interface CommandContext {
   provider?: PaymentProvider;
   /** Provedor para os comandos de afiliados; por padrão o mesmo Mercado Pago. */
   affiliateProvider?: AffiliateProvider;
+  /** Provedor para criar os planos padrão; por padrão o mesmo Mercado Pago. */
+  planProvider?: PlanProvider;
   /** Grava um arquivo do relatório (padrão: disco, criando a pasta). */
   writeFile?: (path: string, content: string) => void;
 }
@@ -496,6 +503,138 @@ export function affiliateEnd(ctx: CommandContext, flags: Flags): boolean {
   return true;
 }
 
+/* ---------- planos padrão ---------- */
+
+/** Página do site para onde o cliente volta depois de assinar. */
+export const THANKS_PAGE = 'obrigado.html';
+
+const CYCLE_NAME = { monthly: 'mensal', yearly: 'anual' } as const;
+const CYCLE_UNIT = { monthly: 'mês', yearly: 'ano' } as const;
+const CYCLE_MONTHS = { monthly: 1, yearly: 12 } as const;
+
+/**
+ * Referência externa de um plano padrão: plano, ciclo e preço. Rodar de novo acha o plano já
+ * criado por ela; com outro preço, a referência muda e o plano antigo não é reaproveitado.
+ */
+export function standardPlanReference(plan: LicensePlan, cycle: PlanSpec['cycle'], priceCents: number): string {
+  return `filamenta:${plan}:${cycle}:${priceCents}`;
+}
+
+export interface StandardPlan {
+  plan: LicensePlan;
+  cycle: PlanSpec['cycle'];
+  planId: string;
+  url: string;
+  /** configured: já estava em config/plans.json; found: já existia no Mercado Pago; created: criado agora. */
+  origin: 'configured' | 'found' | 'created';
+}
+
+/** Endereço https do site, sem barra no fim. */
+function siteBase(value: string): string {
+  const base = value.trim().replace(/\/+$/, '');
+  let parsed: URL | null;
+  try {
+    parsed = new URL(base);
+  } catch {
+    parsed = null;
+  }
+  if (parsed === null || parsed.protocol !== 'https:') {
+    throw new UsageError('Preencha "pagesBaseUrl" em config/app.json com o endereço https do site.');
+  }
+  return base;
+}
+
+/**
+ * Cria no Mercado Pago os planos padrão (Pro e Farm, mensal e anual) que ainda não têm ID em
+ * config/plans.json: preço do app, cobrança no dia da assinatura e sem período grátis (o teste
+ * é dado pelo app). Não grava nenhum arquivo: mostra os IDs e os links para copiar em
+ * config/plans.json do repositório do app. Rodar de novo não duplica: um plano ativo com a
+ * mesma referência externa é reaproveitado.
+ */
+export async function plansCreate(ctx: CommandContext, flags: Flags): Promise<StandardPlan[]> {
+  const dryRun = flags['dry-run'] === true;
+  const backUrl = `${siteBase(ctx.pagesBaseUrl)}/${THANKS_PAGE}`;
+  if (ctx.plans.length === 0) throw new UsageError('Nenhum plano pago em config/plans.json.');
+  const label = (spec: PlanSpec): string => `${spec.name} ${CYCLE_NAME[spec.cycle]}`;
+  const specs = ctx.plans.map((spec) => {
+    if (spec.priceCents === null) throw new UsageError(`Falta o preço do plano ${label(spec)} em config/plans.json.`);
+    return { ...spec, priceCents: spec.priceCents };
+  });
+
+  const missing = specs.some((spec) => spec.planId === '');
+  const provider = missing ? (ctx.planProvider ?? mercadoPago(ctx)) : null;
+  const existing = provider ? await provider.listPlans() : [];
+  if (dryRun) ctx.out('Simulação (--dry-run): nenhum plano será criado.');
+  ctx.out(`Planos padrão no Mercado Pago (depois de assinar, o cliente volta para ${backUrl}):`);
+
+  const result: StandardPlan[] = [];
+  const created: string[] = [];
+  try {
+    for (const spec of specs) {
+      const title = `${label(spec)} (${formatCents(spec.priceCents)} por ${CYCLE_UNIT[spec.cycle]})`;
+      const entry = { plan: spec.plan, cycle: spec.cycle };
+      if (spec.planId !== '') {
+        result.push({ ...entry, planId: spec.planId, url: spec.url, origin: 'configured' });
+        ctx.out(`  ${title}: já está em config/plans.json (${spec.planId}).`);
+        continue;
+      }
+      const reference = standardPlanReference(spec.plan, spec.cycle, spec.priceCents);
+      const matches = existing.filter((plan) => plan.reference === reference && plan.status === 'active');
+      const [found, ...extra] = matches;
+      if (found) {
+        if (found.months !== CYCLE_MONTHS[spec.cycle] || found.amountCents !== spec.priceCents) {
+          throw new UsageError(
+            `O plano ${found.planId} tem a referência ${reference}, mas outro valor ou ciclo. Desative-o no painel do Mercado Pago e rode de novo.`,
+          );
+        }
+        if (found.url === '') {
+          throw new UsageError(
+            `O plano ${found.planId} (${label(spec)}) já existe, mas o Mercado Pago não informou o link de assinatura dele.`,
+          );
+        }
+        result.push({ ...entry, planId: found.planId, url: found.url, origin: 'found' });
+        ctx.out(`  ${title}: já existia no Mercado Pago (${found.planId}).`);
+        if (extra.length > 0) {
+          ctx.out(`    Outros planos ativos iguais a este, para desativar no painel: ${extra.map((plan) => plan.planId).join(', ')}`);
+        }
+        continue;
+      }
+      if (dryRun || provider === null) {
+        ctx.out(`  ${title}: seria criado.`);
+        continue;
+      }
+      const plan = await provider.createPlan({
+        reason: `Filamenta ${label(spec)}`,
+        months: CYCLE_MONTHS[spec.cycle],
+        amountCents: spec.priceCents,
+        backUrl,
+        reference,
+      });
+      created.push(plan.planId);
+      result.push({ ...entry, planId: plan.planId, url: plan.url, origin: 'created' });
+      ctx.out(`  ${title}: criado (${plan.planId}).`);
+    }
+  } catch (error) {
+    if (created.length > 0) {
+      ctx.out(`Planos criados antes da falha: ${created.join(', ')}. Rode de novo: eles são reaproveitados.`);
+    }
+    throw error;
+  }
+
+  if (result.length > 0) {
+    const checkout: Record<string, Record<string, { url: string; mpPlanId: string }>> = {};
+    for (const plan of result) {
+      checkout[plan.plan] = { ...checkout[plan.plan], [plan.cycle]: { url: plan.url, mpPlanId: plan.planId } };
+    }
+    ctx.out('');
+    ctx.out(
+      'Copie cada bloco para o "checkout" do plano em config/plans.json do repositório do app e rode npm run sync:public:',
+    );
+    for (const line of JSON.stringify(checkout, null, 2).split('\n')) ctx.out(line);
+  }
+  return result;
+}
+
 /**
  * Relatório mensal de comissões (Markdown e CSV). Mostra quanto cada afiliado vendeu: rode só
  * no repositório privado, nunca num workflow do repositório público.
@@ -560,8 +699,11 @@ Comandos:
   commissions [--month AAAA-MM] [--out <pasta>]
           Relatório de comissões do mês (padrão: o mês passado), em Markdown e CSV. Mostra as
           vendas de cada afiliado: rode só no repositório privado.
+  plans-create [--dry-run]
+          Cria no Mercado Pago os planos padrão (Pro e Farm, mensal e anual) que ainda não têm
+          ID em config/plans.json e mostra os IDs e os links. Rodar de novo não duplica.
 
 Variáveis de ambiente: LICENSE_PRIVATE_KEY (issue, publish, sync, check-key) e MP_ACCESS_TOKEN
-(sync, affiliate-add, commissions).
+(sync, affiliate-add, commissions, plans-create).
 Os comandos que assinam recusam uma chave privada que não forme par com a chave pública do app.
 `;

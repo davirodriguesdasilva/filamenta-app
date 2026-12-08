@@ -74,6 +74,43 @@ export interface AffiliateProvider {
   firstPayment(subscriptionId: string): Promise<PaymentRecord | null>;
 }
 
+/* ---------- Planos padrão ---------- */
+
+/** Plano de assinatura que o license-cli cria, sem período grátis. */
+export interface NewPlan {
+  /** Nome que o cliente vê no pagamento, por exemplo "Filamenta Pro mensal". */
+  reason: string;
+  /** Meses entre as cobranças: 1 (mensal) ou 12 (anual). */
+  months: number;
+  amountCents: number;
+  /** Página para onde o cliente volta depois de assinar. */
+  backUrl: string;
+  /** Referência externa que identifica o plano no painel do provedor. */
+  reference: string;
+}
+
+/** Plano de assinatura que já existe no provedor. */
+export interface PlanRecord {
+  planId: string;
+  /** Link de assinatura ('' se o provedor não trouxer um link válido). */
+  url: string;
+  /** Referência externa ('' se não houver). */
+  reference: string;
+  /** Situação no provedor, como ele informa ("active", "canceled"...). */
+  status: string;
+  /** Meses entre as cobranças, ou null se o ciclo não for contado em meses. */
+  months: number | null;
+  /** Valor de cada cobrança em reais, em centavos, ou null se não houver. */
+  amountCents: number | null;
+}
+
+export interface PlanProvider {
+  /** Todos os planos de assinatura da conta, em qualquer situação. */
+  listPlans(): Promise<PlanRecord[]>;
+  /** Cria um plano e devolve o ID e o link de assinatura dele. */
+  createPlan(plan: NewPlan): Promise<PlanCopy>;
+}
+
 /** Falha ao consultar o provedor. A mensagem nunca contém e-mails, tokens ou segredos. */
 export class ProviderError extends Error {
   constructor(message: string) {

@@ -89,6 +89,8 @@ export class FakeMercadoPago {
       return respond(201, { id, init_point: this.initPointFor(id), ...body });
     }
     if (path === '/preapproval/search') return respond(200, this.search(url));
+    // Antes da rota do detalhe, que também casaria com "search".
+    if (path === '/preapproval_plan/search') return respond(200, this.planSearch(url));
     const plan = /^\/preapproval_plan\/([^/]+)$/.exec(path);
     if (plan) {
       const found = this.plans[decodeURIComponent(plan[1]!)];
@@ -151,6 +153,18 @@ export class FakeMercadoPago {
     const limit = Math.min(Number(url.searchParams.get('limit') ?? '10'), this.maxPageSize);
     const page = matching.slice(offset, offset + limit).map((s) => this.item(s, s.searchEmail));
     return this.omitPaging ? { results: page } : { paging: { offset, limit, total: matching.length }, results: page };
+  }
+
+  /** Busca de planos: os de `plans` e os criados por POST (ativos), em páginas. */
+  private planSearch(url: URL): Record<string, unknown> {
+    const all = [
+      ...Object.values(this.plans),
+      ...this.createdPlans.map(({ id, body }) => ({ id, status: 'active', init_point: this.initPointFor(id), ...body })),
+    ];
+    const offset = this.ignoreOffset ? 0 : Number(url.searchParams.get('offset') ?? '0');
+    const limit = Math.min(Number(url.searchParams.get('limit') ?? '10'), this.maxPageSize);
+    const results = all.slice(offset, offset + limit);
+    return this.omitPaging ? { results } : { paging: { offset, limit, total: all.length }, results };
   }
 
   private invoices(url: URL): Record<string, unknown> {

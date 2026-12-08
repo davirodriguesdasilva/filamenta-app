@@ -68,26 +68,33 @@ Ler da área de transferência evita que a chave fique gravada no histórico do 
 
 Se a chave privada vazar ou se perder, é preciso gerar outro par e publicar uma versão nova do app: licenças assinadas com a chave antiga deixam de valer nessa versão.
 
-### 3. Criar os planos de assinatura no Mercado Pago
-
-Crie os quatro planos (Pro mensal, Pro anual, Farm mensal, Farm anual) no Mercado Pago. Para cada um, anote o ID do plano e o link de assinatura e preencha em `config/plans.json` do repositório do app:
-
-```json
-"checkout": {
-  "monthly": { "url": "https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=…", "mpPlanId": "…" },
-  "yearly":  { "url": "…", "mpPlanId": "…" }
-}
-```
-
-Depois rode `npm run sync:public` no repositório do app e faça commit nos dois.
-
-### 4. Gravar o token de acesso do Mercado Pago
+### 3. Gravar o token de acesso do Mercado Pago
 
 ```powershell
 gh secret set MP_ACCESS_TOKEN --repo davirodriguesdasilva/filamenta-app
 ```
 
 O `gh` pede o valor na hora. Não cole o token em chat, e-mail ou arquivo do repositório.
+
+### 4. Criar os planos de assinatura no Mercado Pago
+
+Os quatro planos (Pro mensal, Pro anual, Farm mensal e Farm anual) saem do workflow **Licenças**:
+
+1. Em _Actions → Licenças → Run workflow_, marque **Simular** e **Criar os planos padrão**. A execução só consulta o Mercado Pago e mostra o que seria criado.
+2. Rode de novo marcando só **Criar os planos padrão**. Cada plano usa o preço de `config/plans.json` e cobra no dia da assinatura. Ele não tem período grátis, porque o teste é dado pelo app. Depois de assinar, o cliente volta para `obrigado.html`, no site.
+3. Rodar de novo não duplica. Um plano ativo com a mesma referência externa é reaproveitado. A referência segue o formato `filamenta:<plano>:<ciclo>:<preço em centavos>`, então um preço novo gera um plano novo.
+4. O resumo da execução traz os IDs e os links no formato do `checkout` de cada plano:
+
+   ```json
+   "checkout": {
+     "monthly": { "url": "https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=…", "mpPlanId": "…" },
+     "yearly":  { "url": "…", "mpPlanId": "…" }
+   }
+   ```
+
+   Copie para `config/plans.json` do repositório do app, rode `npm run sync:public` e faça commit nos dois.
+
+Os planos também podem ser criados à mão no painel do Mercado Pago, com os mesmos valores, sem período grátis e sem cobrança proporcional.
 
 ### 5. Validar a sincronização antes de confiar nela
 

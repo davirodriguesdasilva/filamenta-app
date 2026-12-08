@@ -490,3 +490,81 @@ describe('afiliados: assinaturas e primeiro pagamento', () => {
     expect(mp.calls.filter((c) => c.startsWith('/authorized_payments/search'))).toHaveLength(2);
   });
 });
+
+describe('planos padrão', () => {
+  const link = (id: string) => `https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=${id}`;
+  const recurring = (frequency: number, type: string, amount: number, currency = 'BRL') => ({
+    frequency,
+    frequency_type: type,
+    transaction_amount: amount,
+    currency_id: currency,
+  });
+  const NEW_PLAN = {
+    reason: 'Filamenta Pro anual',
+    months: 12,
+    amountCents: 17900,
+    backUrl: 'https://davirodriguesdasilva.github.io/filamenta-app/obrigado.html',
+    reference: 'filamenta:pro:yearly:17900',
+  };
+
+  it('lista os planos de todas as páginas, sem filtrar a situação na busca', async () => {
+    mp.maxPageSize = 2;
+    mp.plans = {
+      p1: {
+        id: 'p1',
+        status: 'active',
+        external_reference: 'filamenta:pro:monthly:1990',
+        init_point: link('p1'),
+        auto_recurring: recurring(1, 'months', 19.9),
+      },
+      p2: {
+        id: 'p2',
+        status: 'canceled',
+        init_point: 'https://golpe.example.com/checkout?preapproval_plan_id=p2',
+        auto_recurring: recurring(7, 'days', 10),
+      },
+      p3: { id: 'p3', status: 'active', external_reference: 'x', auto_recurring: recurring(12, 'months', 179, 'USD') },
+    };
+
+    expect(await provider().listPlans()).toEqual([
+      { planId: 'p1', url: link('p1'), reference: 'filamenta:pro:monthly:1990', status: 'active', months: 1, amountCents: 1990 },
+      { planId: 'p2', url: '', reference: '', status: 'canceled', months: null, amountCents: 1000 },
+      { planId: 'p3', url: '', reference: 'x', status: 'active', months: 12, amountCents: null },
+    ]);
+    const searches = mp.calls.filter((c) => c.startsWith('/preapproval_plan/search'));
+    expect(searches.length).toBeGreaterThanOrEqual(2);
+    expect(searches.every((c) => !c.includes('status'))).toBe(true);
+  });
+
+  it('cria o plano em reais, sem período grátis nem dia fixo de cobrança, e devolve o link', async () => {
+    const plan = await provider().createPlan(NEW_PLAN);
+
+    expect(plan).toEqual({ planId: '2c9380840000plano1', url: link('2c9380840000plano1') });
+    expect(mp.createdPlans[0]!.body).toEqual({
+      reason: 'Filamenta Pro anual',
+      auto_recurring: recurring(12, 'months', 179),
+      back_url: 'https://davirodriguesdasilva.github.io/filamenta-app/obrigado.html',
+      external_reference: 'filamenta:pro:yearly:17900',
+    });
+    await provider().createPlan({ ...NEW_PLAN, months: 1, amountCents: 1990 });
+    expect(mp.createdPlans[1]!.body['auto_recurring']).toEqual(recurring(1, 'months', 19.9));
+    // Os planos criados aparecem na busca, com a referência externa.
+    expect((await provider().listPlans()).map((p) => p.reference)).toEqual([
+      'filamenta:pro:yearly:17900',
+      'filamenta:pro:yearly:17900',
+    ]);
+  });
+
+  it('recusa plano inválido sem chamar a API, e link estranho ou falha sem repetir o POST', async () => {
+    await expect(provider().createPlan({ ...NEW_PLAN, months: 0 })).rejects.toThrow('Plano inválido');
+    await expect(provider().createPlan({ ...NEW_PLAN, amountCents: 19.9 })).rejects.toThrow('Plano inválido');
+    expect(mp.calls).toEqual([]);
+
+    mp.initPointFor = () => 'https://golpe.example.com/checkout';
+    await expect(provider().createPlan(NEW_PLAN)).rejects.toThrow('não trouxe um link');
+    mp.failure = (path) => (path === '/preapproval_plan' ? { status: 500 } : null);
+    await expect(provider().createPlan(NEW_PLAN)).rejects.toThrow('HTTP 500 em /preapproval_plan');
+    expect(mp.calls.filter((c) => c === '/preapproval_plan')).toHaveLength(2);
+    expect(slept).toEqual([]);
+  });
+});
