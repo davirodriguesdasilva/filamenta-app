@@ -608,12 +608,28 @@ describe('meios de pagamento dos planos', () => {
     await expect(provider().planPayments('nao-existe')).rejects.toThrow('HTTP 404 em /preapproval_plan/nao-existe');
   });
 
-  it('limita com PUT e confere o resultado numa consulta nova', async () => {
-    mp.plans['p1'] = plan({ payment_types: [{}], payment_methods: [{}] });
+  it('limita com PUT, com o nome e a página de volta de hoje, e confere numa consulta nova', async () => {
+    mp.plans['p1'] = {
+      ...plan({ payment_types: [{}], payment_methods: [{}] }),
+      reason: 'Filamenta Pro mensal',
+      back_url: 'https://davirodriguesdasilva.github.io/filamenta-app/obrigado.html',
+      auto_recurring: { frequency: 1, frequency_type: 'months', transaction_amount: 19.9, currency_id: 'BRL' },
+    };
     const after = await provider().restrictPayments('p1');
 
-    expect(mp.updatedPlans).toEqual([{ id: 'p1', body: { payment_methods_allowed: TERMS_PAYMENTS } }]);
-    expect(mp.calls).toEqual(['/preapproval_plan/p1', '/preapproval_plan/p1']);
+    // A recorrência (preço e ciclo) nunca vai no PUT.
+    expect(mp.updatedPlans).toEqual([
+      {
+        id: 'p1',
+        body: {
+          payment_methods_allowed: TERMS_PAYMENTS,
+          reason: 'Filamenta Pro mensal',
+          back_url: 'https://davirodriguesdasilva.github.io/filamenta-app/obrigado.html',
+        },
+      },
+    ]);
+    // Consulta, PUT e a consulta que confere.
+    expect(mp.calls).toEqual(['/preapproval_plan/p1', '/preapproval_plan/p1', '/preapproval_plan/p1']);
     expect(after).toEqual({
       planId: 'p1',
       status: 'active',
@@ -622,35 +638,43 @@ describe('meios de pagamento dos planos', () => {
       restricted: true,
     });
 
-    // Resposta 200 sem mudar nada: quem chama descobre pela consulta.
+    // Plano sem nome nem página de volta: vai só o que existe. Resposta 200 sem mudar nada:
+    // quem chama descobre pela consulta.
     mp.plans['p2'] = { ...plan(), id: 'p2' };
     mp.ignorePlanUpdates = true;
     expect((await provider().restrictPayments('p2')).restricted).toBe(false);
+    expect(mp.updatedPlans[1]).toEqual({ id: 'p2', body: { payment_methods_allowed: TERMS_PAYMENTS } });
   });
 
   it('na recusa, mostra o motivo do Mercado Pago sem e-mail nem token e não repete o PUT', async () => {
     mp.plans['p1'] = plan();
-    mp.failure = (path) =>
-      path === '/preapproval_plan/p1'
-        ? { status: 400, message: 'payment_types inválido\n(dono@example.com, APP_USR-123-abc)' }
-        : null;
+    const refuse = (failure: { status: number; message: unknown }): void => {
+      mp.failure = (path, _attempt, method) => (method === 'PUT' && path === '/preapproval_plan/p1' ? failure : null);
+    };
+    refuse({ status: 400, message: 'payment_types inválido\n(dono@example.com, APP_USR-123-abc)' });
     await expect(provider().restrictPayments('p1')).rejects.toThrow(
       'Mercado Pago: HTTP 400 em /preapproval_plan/p1. Motivo: payment_types inválido ([e-mail], [token])',
     );
-    mp.failure = (path) =>
-      path === '/preapproval_plan/p1' ? { status: 400, message: 'conta josé.ção@exemplo.com.br recusada' } : null;
+    refuse({ status: 400, message: 'conta josé.ção@exemplo.com.br recusada' });
     await expect(provider().restrictPayments('p1')).rejects.toThrow('Motivo: conta [e-mail] recusada');
 
-    mp.failure = (path) => (path === '/preapproval_plan/p1' ? { status: 503, message: '' } : null);
+    // Erro temporário no PUT também não é repetido.
+    refuse({ status: 503, message: '' });
     await expect(provider().restrictPayments('p1')).rejects.toThrow(/^Mercado Pago: HTTP 503 em \/preapproval_plan\/p1\.$/);
-    expect(mp.calls.filter((c) => c === '/preapproval_plan/p1')).toHaveLength(3);
+    // Três tentativas, cada uma com a consulta e o PUT recusado, sem a consulta que confere.
+    expect(mp.calls.filter((c) => c === '/preapproval_plan/p1')).toHaveLength(6);
     expect(slept).toEqual([]);
     expect(mp.updatedPlans).toEqual([]);
 
     // Corpo de erro que nem é JSON: fica só o status.
     const broken = new MercadoPagoProvider({
       accessToken: TEST_ACCESS_TOKEN,
-      fetch: () => Promise.resolve({ ok: false, status: 400, json: () => Promise.reject(new SyntaxError('x')) }),
+      fetch: (_url, init) =>
+        Promise.resolve(
+          init.method === 'PUT'
+            ? { ok: false, status: 400, json: () => Promise.reject(new SyntaxError('x')) }
+            : { ok: true, status: 200, json: () => Promise.resolve(plan()) },
+        ),
     });
     await expect(broken.restrictPayments('p1')).rejects.toThrow(/^Mercado Pago: HTTP 400 em \/preapproval_plan\/p1\.$/);
   });

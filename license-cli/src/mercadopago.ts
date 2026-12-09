@@ -431,9 +431,17 @@ export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider, 
    * depois da mudança, e não da resposta do PUT: é o que o checkout passa a usar.
    */
   async restrictPayments(planId: string): Promise<PlanPayments> {
-    await this.send('PUT', `/preapproval_plan/${encodeURIComponent(planId)}`, {
-      payment_methods_allowed: allowedPayments(),
-    });
+    const path = `/preapproval_plan/${encodeURIComponent(planId)}`;
+    const current = await this.get(path);
+    // Em 08/12/2026 a API recusou um PUT só com payment_methods_allowed ("Properties to update
+    // are required"). O nome e a página de volta vão junto, com os valores de hoje, sem mudar
+    // nada neles. A recorrência (preço e ciclo) nunca vai no PUT.
+    const payload: Json = { payment_methods_allowed: allowedPayments() };
+    for (const field of ['reason', 'back_url'] as const) {
+      const value = text(current[field]);
+      if (value !== '') payload[field] = value;
+    }
+    await this.send('PUT', path, payload);
     return this.planPayments(planId);
   }
 

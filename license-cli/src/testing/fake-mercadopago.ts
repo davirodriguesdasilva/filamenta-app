@@ -55,8 +55,8 @@ export class FakeMercadoPago {
   ignorePlanFilter = false;
   /** Omite o bloco `paging` das respostas. */
   omitPaging = false;
-  /** Decide se uma requisição falha. Recebe o caminho e quantas vezes ele já foi chamado. */
-  failure: ((path: string, attempt: number) => Failure | null) | null = null;
+  /** Decide se uma requisição falha. Recebe o caminho, quantas vezes ele já foi chamado e o método. */
+  failure: ((path: string, attempt: number, method: string) => Failure | null) | null = null;
   /** Planos que podem servir de modelo, por ID. */
   plans: Record<string, FakePlan> = {};
   /** Corpo de cada POST /preapproval_plan recebido, com o ID dado ao plano novo. */
@@ -78,7 +78,7 @@ export class FakeMercadoPago {
 
     const attempt = this.attempts.get(path) ?? 0;
     this.attempts.set(path, attempt + 1);
-    const failure = this.failure?.(path, attempt) ?? null;
+    const failure = this.failure?.(path, attempt, init.method ?? 'GET') ?? null;
     if (failure === 'network') throw new Error(`connect ECONNRESET ${rawUrl}`);
     if (failure && 'status' in failure) return respond(failure.status, { message: failure.message ?? 'erro simulado' });
     if (failure && 'body' in failure) return respond(200, failure.body);
