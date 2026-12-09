@@ -1,7 +1,6 @@
 {
   "_gerado": "ARQUIVO GERADO por scripts/sync-public-repo.mjs no repositório do app. Não edite aqui.",
   "appName": "Filamenta",
-  "appVersion": "0.1.0",
   "githubOwner": "davirodriguesdasilva",
   "publicRepo": "filamenta-app",
   "plans": {
