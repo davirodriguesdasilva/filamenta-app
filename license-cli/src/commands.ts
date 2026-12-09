@@ -24,7 +24,8 @@ import {
   type CommissionReport,
 } from './commissions.js';
 import type { PlanSpec } from './config.js';
-import { MercadoPagoProvider } from './mercadopago.js';
+import type { LinksStore } from './links.js';
+import { MercadoPagoProvider, PROVIDER_NAME } from './mercadopago.js';
 import {
   ProviderError,
   type AffiliateProvider,
@@ -49,7 +50,7 @@ import {
   type LicensePlan,
 } from './vendor/license-format.js';
 
-/** Dias somados à data da próxima cobrança (seção 12.3 da especificação). */
+/** Dias de folga somados ao fim do período pago (seção 12.3 da especificação). */
 export const SYNC_EXTRA_DAYS = 3;
 
 export interface CommandContext {
@@ -65,6 +66,8 @@ export interface CommandContext {
   pagesBaseUrl: string;
   /** config/affiliates.json: regra da comissão e afiliados. */
   affiliates: AffiliatesStore;
+  /** config/links.json: e-mail de pagamento → conta que usa a licença, só em hash. */
+  links: LinksStore;
   now: () => Date;
   out: (line: string) => void;
   /** Provedor de pagamentos; por padrão o Mercado Pago com MP_ACCESS_TOKEN. */
@@ -381,26 +384,119 @@ export function verify(ctx: CommandContext, token: string | undefined, flags: Fl
   return !revoked && !expired && sameEmail;
 }
 
+/** Licença publicada num hash, já conferida com a chave pública, ou null. */
+function publishedAt(ctx: CommandContext, hash: string): LicensePayload | null {
+  const file = ctx.store.read(hash);
+  if (!file) return null;
+  const result = verifyLicense(file.token, publicKeyFor(ctx));
+  return result.ok ? result.payload : null;
+}
+
+/**
+ * Revoga uma licença. Com --license-id, a do identificador; com --email, a que está publicada
+ * para o e-mail (ou para a conta vinculada a ele). Revogar é definitivo: o app guarda os
+ * identificadores revogados e não volta a aceitar aquela licença. Para devolver o acesso,
+ * publique uma licença nova.
+ */
 export function revoke(ctx: CommandContext, flags: Flags): boolean {
-  const id = need(flags, 'license-id');
+  let id: string;
+  if ('email' in flags) {
+    const email = parseEmail(need(flags, 'email'));
+    const own = licenseFileHash(email, publicSaltOf(ctx));
+    const payload = publishedAt(ctx, ctx.links.read()[own] ?? own);
+    if (!payload) throw new UsageError(`Não há licença publicada para ${maskEmail(email)}.`);
+    id = payload.licenseId;
+  } else {
+    const value = flags['license-id'];
+    if (typeof value !== 'string' || value.trim() === '') throw new UsageError('Informe --license-id ou --email.');
+    id = value.trim();
+  }
   const added = ctx.store.addRevoked(id);
   ctx.out(added ? `Licença ${id} incluída em licenses/revoked.json.` : `A licença ${id} já estava revogada.`);
   if (added) ctx.out('Faça commit e push para o GitHub Pages publicar.');
   return added;
 }
 
+/* ---------- link ---------- */
+
+/**
+ * Tira de cena a licença de assinatura publicada num hash que deixou de ter direito a ela:
+ * revoga o identificador e apaga o arquivo. Licença emitida à mão (cortesia) não é tocada.
+ */
+function dropSubscriptionLicense(ctx: CommandContext, hash: string): void {
+  const payload = publishedAt(ctx, hash);
+  if (!payload || payload.source !== PROVIDER_NAME) return;
+  ctx.store.addRevoked(payload.licenseId);
+  ctx.store.remove(hash);
+  ctx.out(`A licença publicada em licenses/${shortHash(hash)} foi revogada e o arquivo, apagado.`);
+}
+
+/**
+ * Vincula o e-mail usado no pagamento à conta Google que o cliente usa no app: a licença
+ * paga por aquele e-mail passa a ser publicada para a conta. É o caminho do atendimento para
+ * quem pagou com um e-mail que não é conta Google. Só os hashes vão para config/links.json.
+ * Com --remove, desfaz o vínculo do e-mail de pagamento.
+ *
+ * ANTES de vincular, confirme que o pedido veio de quem pagou: responda para o e-mail do
+ * pagamento e espere a confirmação vinda dele (veja o README).
+ */
+export function link(ctx: CommandContext, flags: Flags): boolean {
+  const salt = publicSaltOf(ctx);
+  const payerEmail = parseEmail(need(flags, 'payer-email'));
+  const payer = licenseFileHash(payerEmail, salt);
+  const links = ctx.links.read();
+  const previous = links[payer];
+
+  if (flags['remove'] === true) {
+    if (previous === undefined) {
+      ctx.out(`O e-mail ${maskEmail(payerEmail)} não tem vínculo.`);
+      return false;
+    }
+    delete links[payer];
+    ctx.links.write(links);
+    dropSubscriptionLicense(ctx, previous);
+    ctx.out(`Vínculo de ${maskEmail(payerEmail)} desfeito em config/links.json.`);
+    ctx.out('Faça commit e push. A próxima sincronização volta a publicar a licença no e-mail do pagamento.');
+    return true;
+  }
+
+  const accountEmail = parseEmail(need(flags, 'account-email'));
+  const account = licenseFileHash(accountEmail, salt);
+  if (account === payer) throw new UsageError('Os dois e-mails são o mesmo: não há o que vincular.');
+  if (previous === account) {
+    ctx.out('Esse vínculo já existe.');
+    return false;
+  }
+  if (links[account] !== undefined) {
+    throw new UsageError('A conta informada é o e-mail de pagamento de outro vínculo. Desfaça aquele vínculo antes.');
+  }
+  if (Object.values(links).includes(payer)) {
+    throw new UsageError('O e-mail de pagamento informado recebe a licença de outro vínculo. Desfaça aquele vínculo antes.');
+  }
+  links[payer] = account;
+  ctx.links.write(links);
+  // Vínculo trocado de conta: a conta antiga perde a licença agora.
+  if (previous !== undefined) dropSubscriptionLicense(ctx, previous);
+  ctx.out(`Vínculo gravado em config/links.json: o que ${maskEmail(payerEmail)} paga vale para ${maskEmail(accountEmail)}.`);
+  ctx.out('Faça commit e push. A próxima sincronização publica a licença para a conta e revoga a do e-mail de pagamento.');
+  return true;
+}
+
 /* ---------- sync ---------- */
 
 export function formatReport(report: SyncReport): string[] {
   return [
-    `planos consultados:        ${report.plansChecked}`,
-    `assinaturas ativas:        ${report.activeSubscriptions}`,
-    `licenças novas:            ${report.issued}`,
-    `licenças renovadas:        ${report.renewed}`,
-    `sem mudança:               ${report.unchanged}`,
-    `assinaturas incompletas:   ${report.incomplete}`,
-    `bloqueadas por revogação:  ${report.blockedByRevocation}`,
-    `afiliados publicados:      ${report.affiliatesListed ?? '-'}${report.affiliatesUpdated ? ' (lista atualizada)' : ''}`,
+    `planos consultados:          ${report.plansChecked}`,
+    `assinaturas ativas:          ${report.activeSubscriptions}`,
+    `  sem pagamento aprovado:    ${report.unpaidActive}`,
+    `licenças novas:              ${report.issued}`,
+    `licenças renovadas:          ${report.renewed}`,
+    `sem mudança:                 ${report.unchanged}`,
+    `revogadas (estorno/vínculo): ${report.revoked}`,
+    `pagas sem e-mail:            ${report.incomplete}`,
+    `bloqueadas por revogação:    ${report.blockedByRevocation}`,
+    `lidas pelo resumo:           ${report.summaryFallbacks}`,
+    `afiliados publicados:        ${report.affiliatesListed ?? '-'}${report.affiliatesUpdated ? ' (lista atualizada)' : ''}`,
   ];
 }
 
@@ -411,6 +507,7 @@ export async function sync(ctx: CommandContext, flags: Flags): Promise<SyncRepor
   }
   const privateKey = signingKey(ctx);
   const affiliates = ctx.affiliates.read();
+  const links = ctx.links.read();
   const provider = ctx.provider ?? mercadoPago(ctx);
   const dryRun = flags['dry-run'] === true;
   const store = dryRun ? new ReadOnlyStore(ctx.store) : ctx.store;
@@ -425,14 +522,28 @@ export async function sync(ctx: CommandContext, flags: Flags): Promise<SyncRepor
     extraDays: SYNC_EXTRA_DAYS,
     newLicenseId: randomUUID,
     affiliates: publicAffiliates(affiliates, brazilDay(ctx.now())),
+    links,
   });
   if (dryRun) ctx.out('Simulação (--dry-run): nenhum arquivo foi gravado.');
   for (const line of formatReport(report)) ctx.out(line);
+  const warn = (warning: string): void => {
+    ctx.out(ctx.env['GITHUB_ACTIONS'] ? `::warning::${warning}` : `Aviso: ${warning}`);
+  };
   if (report.activeSubscriptions === 0) {
     // Zero pode ser verdade (ninguém assinou ainda) ou sinal de que a API mudou. Como nenhuma
     // licença é renovada nesse caso, o aviso fica visível no resumo da execução.
-    const warning = 'Nenhuma assinatura ativa encontrada. Se há assinantes, confira os IDs dos planos e a API.';
-    ctx.out(ctx.env['GITHUB_ACTIONS'] ? `::warning::${warning}` : `Aviso: ${warning}`);
+    warn('Nenhuma assinatura ativa encontrada. Se há assinantes, confira os IDs dos planos e a API.');
+  }
+  if (report.incomplete > 0) {
+    // Alguém pagou e ficou sem licença: não pode passar em silêncio.
+    warn(
+      `${report.incomplete} assinatura(s) com pagamento aprovado, mas sem o e-mail do pagador: a licença não foi emitida. Veja no painel do Mercado Pago quem pagou e publique a licença com "publish".`,
+    );
+  }
+  if (report.summaryFallbacks > 0) {
+    warn(
+      `${report.summaryFallbacks} assinatura(s) sem pagamento legível nas faturas: valeu a data da última cobrança da própria assinatura. Um estorno dessas não é percebido sozinho; se devolver o dinheiro, use "revoke".`,
+    );
   }
   return report;
 }
@@ -782,10 +893,14 @@ Comandos:
           e-mail; com --email, confere também se ele é desse e-mail.
   publish --email <e-mail> --plan pro|farm --days <n>   (ou --token <token>)
           Grava ou atualiza o arquivo do e-mail em licenses/.
-  revoke  --license-id <id>
-          Inclui a licença em licenses/revoked.json.
+  revoke  --license-id <id>   (ou --email <e-mail>)
+          Inclui a licença em licenses/revoked.json. Com --email, revoga a que está publicada
+          para o e-mail. É definitivo: para devolver o acesso, publique uma licença nova.
+  link    --payer-email <e-mail do pagamento> --account-email <conta Google do app>
+          Atendimento: faz a licença paga por um e-mail valer para outra conta Google. Só os
+          hashes vão para config/links.json. Com --remove no lugar de --account-email, desfaz.
   sync    [--dry-run]
-          Consulta o Mercado Pago e emite ou renova as licenças em lote.
+          Consulta os pagamentos no Mercado Pago e emite, renova ou revoga as licenças em lote.
   check-key
           Confere se a LICENSE_PRIVATE_KEY forma par com a chave pública do app.
   affiliate-add --code <CODIGO>
@@ -804,6 +919,7 @@ Comandos:
           Pago, como dizem os termos de uso. Os que já estão assim não mudam.
 
 Variáveis de ambiente: LICENSE_PRIVATE_KEY (issue, publish, sync, check-key) e MP_ACCESS_TOKEN
-(sync, affiliate-add, commissions, plans-create, plans-payments).
+(sync, affiliate-add, commissions, plans-create, plans-payments). O link e o revoke não usam
+segredo nenhum.
 Os comandos que assinam recusam uma chave privada que não forme par com a chave pública do app.
 `;

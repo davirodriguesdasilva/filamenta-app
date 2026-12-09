@@ -34,7 +34,7 @@
       <section>
         <div class="wrap prose">
           <h1>Política de privacidade</h1>
-          <p class="dim">Última atualização: 8 de dezembro de 2026.</p>
+          <p class="dim">Última atualização: 9 de dezembro de 2026.</p>
 
           <p class="lead">
             O Filamenta é um app para Windows que guarda os seus dados no seu próprio computador. Ele não tem servidor
@@ -119,8 +119,9 @@
           <p>Para liberar o plano sem um servidor, a assinatura é conferida assim:</p>
           <ol>
             <li>
-              Uma rotina automática, que roda no GitHub, consulta no Mercado Pago as assinaturas ativas do Filamenta e
-              recebe o e-mail de quem pagou, o plano e a data da próxima cobrança.
+              Uma rotina automática, que roda no GitHub, consulta no Mercado Pago as assinaturas do Filamenta e os
+              pagamentos de cada uma, e recebe o e-mail de quem pagou, o plano, a data e a situação de cada pagamento
+              (aprovado, devolvido ou contestado).
             </li>
             <li>
               O e-mail é transformado num código (um hash SHA-256, calculado junto com um valor fixo do Filamenta). O
@@ -128,16 +129,30 @@
             </li>
             <li>
               Um arquivo de licença, assinado digitalmente, é publicado no GitHub Pages com esse código, o plano, a
-              validade e um identificador da licença.
+              validade, o fim do período pago e um identificador da licença.
             </li>
             <li>
               O app calcula o mesmo código a partir do e-mail da sua conta Google (ou do e-mail de pagamento que você
-              informar) e baixa o arquivo correspondente para conferir a assinatura.
+              confirmar, como explicado abaixo) e baixa o arquivo correspondente para conferir a assinatura.
             </li>
           </ol>
           <p>
             Os arquivos de licença são públicos. Não dá para descobrir o seu e-mail a partir deles, mas quem já souber um
-            e-mail consegue testar se ele tem uma licença do Filamenta.
+            e-mail consegue testar se ele tem uma licença do Filamenta. Uma licença encerrada, por estorno do
+            pagamento, por exemplo, entra só com o identificador numa lista pública que o app consulta.
+          </p>
+          <p>
+            <strong>Pagamento com outro e-mail.</strong> Se você pagou com um e-mail diferente do da conta usada no
+            app, o app pede para você entrar, no navegador, com a conta Google desse e-mail. Esse segundo acesso pede
+            ao Google só a identificação básica (<code>openid</code> e <code>email</code>) e serve apenas para
+            confirmar que o e-mail é seu: o app não recebe acesso ao Drive dessa conta e não guarda nenhuma autorização
+            dela. Fica guardado no seu computador, protegido pela criptografia do Windows, só o endereço de e-mail
+            confirmado, e você pode removê-lo na tela de planos.
+          </p>
+          <p>
+            Se o e-mail do pagamento não for de uma conta Google, o atendimento liga a assinatura à sua conta a pedido,
+            depois de conferir a mensagem enviada do e-mail do pagamento. Nesse caso, um arquivo público do repositório
+            guarda o par de códigos (o do e-mail do pagamento e o da conta do app), nunca os e-mails.
           </p>
           <p>
             <strong>Código de indicação.</strong> Se você informar o código de um afiliado, o app guarda o código no seu
@@ -182,8 +197,8 @@
             O uso e a transferência, para qualquer outro app, de informações recebidas das APIs do Google seguem a
             <a href="https://developers.google.com/terms/api-services-user-data-policy"
               >Política de Dados do Usuário dos Serviços de API do Google</a
-            >, incluindo os requisitos de Uso Limitado. Esses dados servem só para identificar a sua conta e fazer o seu
-            backup: não são vendidos, não são usados para publicidade e não são lidos por pessoas.
+            >, incluindo os requisitos de Uso Limitado. Esses dados servem só para identificar a sua conta, confirmar o
+            e-mail de pagamento e fazer o seu backup: não são vendidos, não são usados para publicidade e não são lidos por pessoas.
           </p>
 
           <h2 id="retencao">8. Por quanto tempo os dados ficam guardados</h2>
@@ -194,9 +209,11 @@
             </li>
             <li><strong>No seu Google Drive:</strong> os 7 backups mais recentes, até você apagar como explicado acima.</li>
             <li>
-              <strong>Licença:</strong> o arquivo é renovado enquanto a assinatura estiver ativa e vence sozinho quando
-              ela termina. Ele pode ser removido a pedido. O histórico do repositório público guarda versões antigas,
-              sempre só com o código calculado a partir do e-mail.
+              <strong>Licença:</strong> o arquivo é renovado enquanto houver período pago e vence sozinho quando ele
+              termina. Ele é apagado quando o pagamento é devolvido e pode ser removido a pedido. O vínculo feito pelo
+              atendimento entre o e-mail de pagamento e a conta do app fica guardado, só em códigos, até você pedir a
+              remoção. O histórico do repositório público guarda versões antigas, sempre só com os códigos calculados
+              a partir dos e-mails.
             </li>
             <li>
               <strong>Relatório de comissões:</strong> fica 90 dias no GitHub, sem e-mails. As cópias usadas para pagar

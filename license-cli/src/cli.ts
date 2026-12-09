@@ -13,6 +13,7 @@ import {
   commissions,
   issue,
   keygen,
+  link,
   parseArgs,
   plansCreate,
   plansPayments,
@@ -23,6 +24,7 @@ import {
   type CommandContext,
 } from './commands.js';
 import { loadPublicConfig } from './config.js';
+import { FileLinksStore, LinksConfigError } from './links.js';
 import { ProviderError } from './provider.js';
 import { FileLicenseStore } from './store.js';
 import { SyncError } from './sync.js';
@@ -44,6 +46,7 @@ async function main(argv: string[]): Promise<number> {
     plans: config.plans,
     pagesBaseUrl: config.pagesBaseUrl,
     affiliates: new FileAffiliatesStore(config.affiliatesPath),
+    links: new FileLinksStore(config.linksPath),
     now: () => new Date(),
     out: (line) => process.stdout.write(`${line}\n`),
   };
@@ -62,6 +65,9 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     case 'revoke':
       revoke(ctx, flags);
+      return 0;
+    case 'link':
+      link(ctx, flags);
       return 0;
     case 'sync':
       await sync(ctx, flags);
@@ -98,7 +104,8 @@ main(process.argv.slice(2)).then(
       error instanceof UsageError ||
       error instanceof ProviderError ||
       error instanceof SyncError ||
-      error instanceof AffiliatesConfigError;
+      error instanceof AffiliatesConfigError ||
+      error instanceof LinksConfigError;
     // Erros inesperados mostram só o tipo: a mensagem original pode conter dados sensíveis.
     const message = expected ? (error as Error).message : `Erro inesperado (${error instanceof Error ? error.name : 'desconhecido'}).`;
     process.stderr.write(`Erro: ${message}\n`);

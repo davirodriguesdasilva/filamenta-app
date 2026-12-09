@@ -2,7 +2,8 @@
  * Configuração pública do repositório: `config/plans.json` (planos, preços e IDs do Mercado
  * Pago) e `config/app.json` (endereço do site, sal público e chave PÚBLICA das licenças),
  * cópias geradas a partir do repositório do app, e `config/affiliates.json` (programa de
- * afiliados), que é deste repositório. Nenhum deles contém segredo.
+ * afiliados) e `config/links.json` (vínculos de e-mail, só em hash), que são deste
+ * repositório. Nenhum deles contém segredo.
  */
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -89,6 +90,7 @@ export function planSpecs(plansConfig: unknown): PlanSpec[] {
 export interface PublicConfig {
   licensesDir: string;
   affiliatesPath: string;
+  linksPath: string;
   publicSalt: string;
   /** Chave pública embutida no app ('' enquanto o dono não gerar o par de chaves). */
   publicKey: string;
@@ -107,6 +109,7 @@ export function loadPublicConfig(root: string = repoRoot()): PublicConfig {
   return {
     licensesDir: join(root, 'licenses'),
     affiliatesPath: join(root, 'config', 'affiliates.json'),
+    linksPath: join(root, 'config', 'links.json'),
     publicSalt: typeof salt === 'string' ? salt : '',
     publicKey: typeof key === 'string' ? key : '',
     bindings: planBindings(plans),

@@ -62,6 +62,23 @@ describe('FileLicenseStore', () => {
     expect(readFileSync(join(dir, 'nova', 'revoked.json'), 'utf8')).toBe(serialize({ revoked: ['lic-1', 'lic-2'] }));
     expect(() => store.addRevoked('  ')).toThrow('identificador');
   });
+
+  it('apaga o arquivo do cliente e não toca nos outros', () => {
+    const store = new FileLicenseStore(dir);
+    store.write(HASH, { v: 1, token: 'abc.def' });
+    store.write(OTHER, { v: 1, token: 'ghi.jkl' });
+    store.addRevoked('lic-1');
+
+    expect(store.remove(HASH)).toBe(true);
+    expect(store.remove(HASH)).toBe(false);
+
+    expect(store.read(HASH)).toBeNull();
+    expect(readdirSync(dir).sort()).toEqual([`${OTHER}.json`, 'revoked.json']);
+    // O nome continua conferido: não dá para apagar nada fora da pasta nem o revoked.json.
+    for (const name of ['../fora', 'revoked', `${HASH}/x`, '']) {
+      expect(() => store.remove(name)).toThrow('inválido');
+    }
+  });
 });
 
 describe('MemoryLicenseStore', () => {
@@ -79,6 +96,12 @@ describe('MemoryLicenseStore', () => {
     expect(store.readRevoked()).toEqual(['a', 'x']);
     expect(() => store.read('curto')).toThrow('inválido');
     expect(() => store.write('curto', { v: 1, token: 't' })).toThrow('inválido');
+
+    expect(store.remove(OTHER)).toBe(true);
+    expect(store.remove(OTHER)).toBe(false);
+    expect(store.removals).toEqual([OTHER]);
+    expect(store.read(OTHER)).toBeNull();
+    expect(() => store.remove('curto')).toThrow('inválido');
   });
 });
 
@@ -88,12 +111,16 @@ describe('ReadOnlyStore', () => {
     const store = new ReadOnlyStore(inner);
 
     store.write(OTHER);
-    expect(store.addRevoked()).toBe(false);
+    expect(store.addRevoked('lic-9')).toBe(false);
+    expect(store.remove(HASH)).toBe(false);
 
     expect(store.read(HASH)?.token).toBe('t1');
     expect(store.readRevoked()).toEqual(['x']);
     expect(store.wouldWrite).toEqual([OTHER]);
+    expect(store.wouldRevoke).toEqual(['lic-9']);
+    expect(store.wouldRemove).toEqual([HASH]);
     expect(inner.writes).toEqual([]);
+    expect(inner.removals).toEqual([]);
     expect(inner.read(OTHER)).toBeNull();
   });
 });

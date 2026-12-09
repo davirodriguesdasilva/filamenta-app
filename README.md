@@ -10,8 +10,8 @@ Este repositório é a parte pública do projeto. O código do app fica em outro
 | --- | --- |
 | `site/` | Página de download e calculadora gratuita de preço. Publicada no GitHub Pages. |
 | `licenses/` | Um arquivo `<hash>.json` por assinante e o `revoked.json`. Publicada em `/licenses/`, é o que o app consulta. |
-| `license-cli/` | Ferramenta de linha de comando que emite, confere, publica, revoga e sincroniza licenças. |
-| `config/` | Cópia da configuração pública do app (planos, IDs dos planos no Mercado Pago, chave **pública** das licenças). |
+| `license-cli/` | Ferramenta de linha de comando que emite, confere, publica, revoga, vincula e sincroniza licenças. |
+| `config/` | Cópia da configuração pública do app (planos, IDs dos planos no Mercado Pago, chave **pública** das licenças), a lista de afiliados e os vínculos de e-mail feitos pelo atendimento, só em hashes. |
 | `.github/workflows/` | `licenses.yml` (sincronização das licenças), `pages.yml` (publicação) e `ci.yml` (testes). |
 | `scripts/` | `disparo-licencas.gs`, que inicia a sincronização a cada 30 minutos pelo Google Apps Script, e `serve-site.mjs`, para ver o site no computador. |
 | Releases | Instaladores e arquivos de atualização automática, publicados pelo repositório do app. |
@@ -24,7 +24,11 @@ Não existe servidor. Cada licença é um token assinado com Ed25519:
 token = base64url(payload JSON) + "." + base64url(assinatura)
 ```
 
-O arquivo de cada cliente se chama `sha256(e-mail + ":" + sal público).json`. O payload leva esse mesmo hash, o plano (`pro` ou `farm`), a validade e um identificador. O app traz embutida a chave **pública**, calcula o hash do e-mail da conta Google (e do e-mail de pagamento, se informado) e confere tudo sozinho.
+O arquivo de cada cliente se chama `sha256(e-mail + ":" + sal público).json`. O e-mail entra em minúsculas e, no Gmail, sem os pontos e sem o `+etiqueta`, que o Gmail ignora. O payload leva esse mesmo hash, o plano (`pro` ou `farm`), a validade, o fim do período pago (nas licenças de assinatura) e um identificador.
+
+O app traz embutida a chave **pública** e só aceita a licença cujo hash é o do e-mail da conta Google conectada, ou o de um e-mail de pagamento que a pessoa confirmou entrando com a conta Google dele. Uma chave colada à mão passa pela mesma conferência: a licença de um cliente não serve na conta de outro.
+
+A licença de assinatura é curta de propósito: vale no máximo 35 dias e é reemitida enquanto houver período pago. Assim, um pagamento devolvido deixa de valer em poucas semanas mesmo num computador que nunca mais se conecte. Em troca, o app de quem assina precisa de internet com frequência: os termos pedem uma vez por semana.
 
 **Nenhum e-mail fica público.** O payload é só base64, e qualquer pessoa pode ler os arquivos deste repositório; por isso nem o nome do arquivo nem o token levam o e-mail. O hash dificulta, mas não impede, que alguém teste se um e-mail específico é cliente; isso é um limite assumido do projeto.
 
@@ -108,7 +112,7 @@ Plano criado ou mudado à mão no painel precisa passar por esses passos também
 
 ### 5. Validar a sincronização antes de confiar nela
 
-A integração foi escrita a partir da documentação pública do Mercado Pago e testada com respostas simuladas. Em 08/12/2026, a busca de planos e de assinaturas rodou na API real (`sync --dry-run` pelo workflow), mas ainda sem nenhuma assinatura: os pontos da tabela abaixo só se confirmam com a primeira. Para confirmar antes da primeira venda, use credenciais de teste:
+A integração foi escrita a partir da documentação pública do Mercado Pago e testada com respostas simuladas. Em 08/12/2026, a busca de planos e de assinaturas rodou na API real (`sync --dry-run` pelo workflow), mas ainda sem nenhuma assinatura: os pontos da tabela abaixo, inclusive a leitura das cobranças e dos pagamentos, da qual a licença depende, só se confirmam com a primeira. Acompanhe a primeira assinatura pelo resumo da execução, como descrito em [O que olhar em cada execução](#o-que-olhar-em-cada-execução). Para confirmar antes da primeira venda, use credenciais de teste:
 
 ```powershell
 # Copie a chave privada do cofre e rode:
@@ -118,14 +122,15 @@ $env:MP_ACCESS_TOKEN = Get-Clipboard -Raw
 node dist/cli.js sync --dry-run
 ```
 
-O `--dry-run` consulta tudo e não grava nada. Com uma assinatura de teste autorizada, o resultado esperado é `assinaturas ativas: 1` e `licenças novas: 1`. Pontos que a documentação não deixa claros e que este teste confirma:
+O `--dry-run` consulta tudo e não grava nada. Com uma assinatura de teste autorizada e já cobrada, o resultado esperado é `assinaturas ativas: 1`, `licenças novas: 1` e `lidas pelo resumo: 0`. Pontos que a documentação não deixa claros e que este teste confirma:
 
 | Ponto | O que o código assume | Sintoma se estiver errado |
 | --- | --- | --- |
-| Status da assinatura ativa | `authorized` | `assinaturas ativas: 0` mesmo com assinante |
+| Status da assinatura ativa | `authorized`. Só entra na contagem: o que libera a licença é o pagamento | `assinaturas ativas: 0` mesmo com assinante |
 | Paginação da busca | `offset` e `limit`, lendo `paging.total` | Só a primeira página é lida (o código para sem repetir nem entrar em laço) |
-| E-mail do pagador | `payer_email` na busca ou no detalhe da assinatura; se não vier, o pagador de um pagamento aprovado | `assinaturas incompletas` maior que zero |
-| Data da próxima cobrança | `next_payment_date` | `assinaturas incompletas` maior que zero |
+| Cobranças da assinatura | `/authorized_payments/search?preapproval_id=…` devolve as cobranças com `payment.id`, e `/v1/payments/{id}` traz `status` e `date_approved` | `lidas pelo resumo` maior que zero, ou `sem pagamento aprovado` com cliente que pagou |
+| Situação do pagamento | `approved` ou `in_mediation` é pago; `refunded` ou `charged_back` é devolvido | Cliente que pagou fica sem licença, ou um estorno não revoga |
+| E-mail do pagador | `payer_email` na busca; se não vier, o pagador do pagamento; por último, o detalhe da assinatura | `pagas sem e-mail` maior que zero |
 
 Se algo não bater, o ajuste fica todo em `license-cli/src/mercadopago.ts`.
 
@@ -137,11 +142,12 @@ Em _Settings → Pages_, escolha **GitHub Actions** como origem. O `pages.yml` p
 
 O workflow **Licenças** é iniciado a cada 30 minutos pelo script [`scripts/disparo-licencas.gs`](scripts/disparo-licencas.gs), no Google Apps Script ([configuração abaixo](#disparo-a-cada-30-minutos)). O agendamento do próprio GitHub, a cada 2 horas, fica de reserva: ele é só "melhor esforço", e em 07 e 08/12/2026 só 2 de 16 horários viraram execução. O workflow também pode ser iniciado à mão (_Actions → Licenças → Run workflow_, com a opção de simular). A cada execução, ele confere se `LICENSE_PRIVATE_KEY` forma par com a chave pública do app (`check-key`) e, em seguida, o `sync`:
 
-1. consulta as assinaturas de cada plano no Mercado Pago, percorrendo todas as páginas;
-2. considera ativas as que estão com status autorizado;
-3. emite o token com validade = data da próxima cobrança + 3 dias;
-4. grava `licenses/<hash>.json` só quando algo mudou, faz commit e publica no Pages;
-5. publica em `licenses/affiliates.json` a lista assinada dos códigos de afiliados ativos, quando ela muda.
+1. consulta as assinaturas de cada plano no Mercado Pago, percorrendo todas as páginas, e lê as cobranças de cada uma;
+2. fica com o pagamento **aprovado** mais recente: o período pago vai da aprovação até um mês (ou um ano) depois. O status da assinatura não decide nada: sem pagamento aprovado não há licença, e quem cancelou ou pausou continua com o período que pagou;
+3. emite o token com validade = fim do período pago + 3 dias, nunca mais que 35 dias à frente, e reemite quando faltam menos de 28. No plano anual, isso dá um token novo por semana;
+4. se um pagamento foi devolvido ou contestado e o período dele ainda estaria correndo, revoga a licença publicada e apaga o arquivo, ou emite outra para o plano que continuar pago;
+5. grava ou apaga `licenses/<hash>.json` só quando algo mudou, faz commit e publica no Pages;
+6. publica em `licenses/affiliates.json` a lista assinada dos códigos de afiliados ativos, quando ela muda.
 
 Regras que o código garante e os testes cobrem:
 
@@ -150,10 +156,34 @@ Regras que o código garante e os testes cobrem:
 - **Chave conferida:** uma chave privada que não forme par com a chave pública do app faz a execução falhar antes de consultar ou assinar qualquer coisa. O mesmo vale para `issue` e `publish`.
 - **Sem dados sensíveis no log:** a saída só tem contagens. E-mails, tokens e chaves nunca são impressos.
 - Assinatura cancelada ou pausada deixa de ser renovada: a licença vence sozinha no fim do período pago.
-- Licença revogada não é reemitida.
+- **Revogação automática só com prova:** precisa de um pagamento devolvido ou contestado e só atinge licença de assinatura ainda válida. Cortesia, licença vencida e licença revogada à mão não são tocadas.
+- Licença revogada à mão não é reemitida: o arquivo continua publicado e bloqueia novas emissões para aquele e-mail, até você publicar outra com `publish`.
 - Cortesia emitida à mão é mantida enquanto cobrir mais do que a assinatura do mesmo e-mail.
+- Vínculo de `config/links.json` é seguido: a licença sai no hash da conta vinculada, nunca no do e-mail de pagamento.
 
-Sem `LICENSE_PRIVATE_KEY`, o workflow termina com um aviso e não faz nada. Com ela e sem `MP_ACCESS_TOKEN`, só confere a chave e avisa que nada foi sincronizado. Se a execução encontrar zero assinaturas ativas, ela registra um aviso: pode ser verdade ou sinal de que a API mudou.
+Sem `LICENSE_PRIVATE_KEY`, o workflow termina com um aviso e não faz nada. Com ela e sem `MP_ACCESS_TOKEN`, só confere a chave e avisa que nada foi sincronizado.
+
+### O que olhar em cada execução
+
+O passo _Sincronizar com o Mercado Pago_ mostra só contagens, que também vão para o resumo da execução:
+
+| Linha | Significado |
+| --- | --- |
+| `assinaturas ativas` | Assinaturas com status autorizado no Mercado Pago. |
+| `sem pagamento aprovado` | Das ativas, as que não têm pagamento aprovado com período em aberto: cobrança que ainda não saiu (a primeira leva até uma hora), recusada ou devolvida. Não recebem licença. |
+| `licenças novas`, `renovadas` e `sem mudança` | O que foi gravado, ou mantido, nesta execução. |
+| `revogadas (estorno/vínculo)` | Licenças encerradas sozinhas, por pagamento devolvido ou por vínculo de e-mail. |
+| `pagas sem e-mail` | Pagamento aprovado, mas o Mercado Pago não informou o e-mail de quem pagou: a licença não sai. |
+| `bloqueadas por revogação` | Clientes com pagamento em dia cuja licença publicada foi revogada à mão. |
+| `lidas pelo resumo` | Assinaturas em que a lista de cobranças não trouxe o pagamento e valeu o resumo da própria assinatura. |
+
+Três situações deixam um aviso amarelo na execução:
+
+- **Zero assinaturas ativas:** pode ser verdade ou sinal de que a API mudou.
+- **`pagas sem e-mail` maior que zero:** alguém pagou e ficou sem licença. Ache o e-mail do comprador no painel do Mercado Pago e publique a licença à mão (`publish`, em [Operações manuais](#operações-manuais)) até a causa ser corrigida em `license-cli/src/mercadopago.ts`.
+- **`lidas pelo resumo` maior que zero:** a licença saiu, mas pela rede de segurança, que não enxerga estornos: se você devolver o dinheiro de uma dessas assinaturas, encerre a licença com `revoke --email`. É sinal de que a leitura das cobranças não funciona como o código assume: confira `recentPayments` em `license-cli/src/mercadopago.ts`.
+
+Cada execução faz cerca de duas consultas ao Mercado Pago por assinatura ativa. Com algumas centenas de assinantes, isso cabe com folga nos 15 minutos do workflow. Bem acima disso, vale guardar o resultado entre execuções.
 
 O GitHub desliga workflows agendados de repositórios públicos depois de 60 dias sem atividade. O último passo do workflow reativa o próprio agendamento pela API a cada execução. Esse passo ainda não foi observado em um período longo sem commits: se um dia o agendamento aparecer desligado em _Actions_, basta clicar em _Enable workflow_.
 
@@ -185,6 +215,23 @@ node dist/cli.js affiliate-add --code JOAO3D
 node dist/cli.js affiliate-end --code JOAO3D
 ```
 
+## Atendimento: pagamento com e-mail que não é conta Google
+
+Quando o e-mail do pagamento é uma conta Google, o app resolve sozinho: a pessoa abre _Planos → Paguei com outro e-mail_ e entra com essa conta, só para confirmar que o e-mail é dela. Quando não é (um Hotmail, por exemplo), o vínculo é feito pelo atendimento:
+
+1. O cliente escreve para o e-mail de atendimento **a partir do e-mail usado no pagamento** e informa a conta Google que usa no app.
+2. Confira no painel do Mercado Pago que existe assinatura paga com aquele e-mail.
+3. **Responda para o e-mail do pagamento** pedindo a confirmação e só siga depois que ela chegar. O remetente de uma mensagem pode ser forjado; a resposta a uma mensagem sua, não.
+4. No seu computador, dentro de `license-cli/`, depois de `npm run build`:
+
+   ```powershell
+   node dist/cli.js link --payer-email pagador@example.com --account-email conta@gmail.com
+   ```
+
+5. Faça commit e push de `config/links.json` (e de `licenses/`, se o comando avisar que revogou uma licença). A licença da conta sai na execução seguinte do workflow.
+
+O comando não usa segredo nenhum e grava só os dois hashes: nenhum e-mail vai para o repositório, e na tela eles aparecem mascarados. Cada e-mail de pagamento aponta para uma conta só. Trocar a conta de um vínculo, ou desfazê-lo com `link --payer-email pagador@example.com --remove`, revoga na hora a licença da conta antiga.
+
 ## Operações manuais
 
 Todos os comandos rodam dentro de `license-cli/`, depois de `npm run build`. Os que assinam licenças leem a chave de `LICENSE_PRIVATE_KEY` (variável de ambiente), nunca de argumento.
@@ -199,14 +246,17 @@ node dist/cli.js issue --email cliente@example.com --plan farm --days 365
 # Conferir um token (com --email, confere também se ele é desse cliente)
 node dist/cli.js verify <token> --email cliente@example.com
 
-# Estorno ou contestação: revogar pelo identificador (aparece no verify)
-node dist/cli.js revoke --license-id <id>
+# Fraude ou descumprimento dos termos: revogar a licença publicada para o e-mail
+# (ou pelo identificador que aparece no verify, com --license-id <id>)
+node dist/cli.js revoke --email cliente@example.com
 
 # Conferir se a chave do ambiente forma par com a chave pública do app
 node dist/cli.js check-key
 ```
 
-Depois de `publish` ou `revoke`, faça commit e push: o Pages publica em seguida e o app enxerga a mudança na próxima consulta.
+Depois de `publish`, `revoke` ou `link`, faça commit e push: o Pages publica em seguida e o app enxerga a mudança na próxima consulta.
+
+Estorno e contestação não precisam de `revoke`: a sincronização vê o pagamento devolvido e encerra a licença sozinha. A revogação à mão é definitiva para aquele e-mail. Para devolver o acesso depois, publique uma licença nova com `publish`.
 
 ## Desenvolvimento
 
@@ -223,6 +273,6 @@ Para ver o site como ele é publicado:
 node scripts/serve-site.mjs
 ```
 
-Arquivos gerados a partir do repositório do app (não edite aqui): `config/*.json`, `license-cli/src/vendor/license-format.ts`, `site/data/site.json`, `site/assets/cost-engine.js` e `site/assets/icone.svg`. A calculadora do site usa o mesmo motor de custo do app.
+Arquivos gerados a partir do repositório do app (não edite aqui): `config/app.json`, `config/plans.json`, `license-cli/src/vendor/license-format.ts`, `site/data/site.json`, `site/assets/cost-engine.js` e `site/assets/icone.svg`. A calculadora do site usa o mesmo motor de custo do app.
 
 O Mercado Pago fica atrás da interface `PaymentProvider` (`license-cli/src/provider.ts`): trocar de provedor é escrever outra classe que a implemente.

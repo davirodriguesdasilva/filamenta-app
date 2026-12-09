@@ -93,6 +93,8 @@ describe('loadPublicConfig', () => {
     expect(config.publicKey).toBe('chave-publica');
     expect(config.pagesBaseUrl).toBe('https://exemplo.github.io/site');
     expect(config.licensesDir).toBe(join(dir, 'licenses'));
+    expect(config.affiliatesPath).toBe(join(dir, 'config', 'affiliates.json'));
+    expect(config.linksPath).toBe(join(dir, 'config', 'links.json'));
     expect(config.bindings).toHaveLength(3);
     expect(config.plans).toHaveLength(4);
   });

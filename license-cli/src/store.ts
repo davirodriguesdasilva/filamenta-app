@@ -3,7 +3,7 @@
  * `affiliates.json` (lista assinada dos afiliados).
  * O nome do arquivo é o sha256 de "e-mail:sal", então a pasta publicada não expõe e-mails.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   LICENSE_VERSION,
@@ -15,6 +15,8 @@ import {
 export interface LicenseStore {
   read(hash: string): LicenseFile | null;
   write(hash: string, file: LicenseFile): void;
+  /** Apaga o arquivo do hash. Devolve false se ele não existia. */
+  remove(hash: string): boolean;
   readRevoked(): string[];
   /** Devolve false se a licença já estava revogada. */
   addRevoked(licenseId: string): boolean;
@@ -61,6 +63,13 @@ export class FileLicenseStore implements LicenseStore {
     writeFileSync(path, serialize({ v: file.v ?? LICENSE_VERSION, token: file.token }));
   }
 
+  remove(hash: string): boolean {
+    const path = this.path(hash);
+    if (!existsSync(path)) return false;
+    rmSync(path);
+    return true;
+  }
+
   readRevoked(): string[] {
     return parseRevokedFile(readJson(join(this.dir, 'revoked.json'))).revoked;
   }
@@ -90,6 +99,8 @@ export class FileLicenseStore implements LicenseStore {
 export class MemoryLicenseStore implements LicenseStore {
   readonly files = new Map<string, LicenseFile>();
   readonly writes: string[] = [];
+  /** Hashes apagados, na ordem. */
+  readonly removals: string[] = [];
   affiliates: LicenseFile | null = null;
   private revoked: string[];
 
@@ -107,6 +118,13 @@ export class MemoryLicenseStore implements LicenseStore {
     assertHash(hash);
     this.files.set(hash, file);
     this.writes.push(hash);
+  }
+
+  remove(hash: string): boolean {
+    assertHash(hash);
+    if (!this.files.delete(hash)) return false;
+    this.removals.push(hash);
+    return true;
   }
 
   readRevoked(): string[] {
@@ -132,6 +150,8 @@ export class MemoryLicenseStore implements LicenseStore {
 /** Lê os arquivos reais, mas não grava nada: usado pelo `sync --dry-run`. */
 export class ReadOnlyStore implements LicenseStore {
   readonly wouldWrite: string[] = [];
+  readonly wouldRemove: string[] = [];
+  readonly wouldRevoke: string[] = [];
   constructor(private readonly inner: LicenseStore) {}
   read(hash: string): LicenseFile | null {
     return this.inner.read(hash);
@@ -139,10 +159,15 @@ export class ReadOnlyStore implements LicenseStore {
   write(hash: string): void {
     this.wouldWrite.push(hash);
   }
+  remove(hash: string): boolean {
+    this.wouldRemove.push(hash);
+    return false;
+  }
   readRevoked(): string[] {
     return this.inner.readRevoked();
   }
-  addRevoked(): boolean {
+  addRevoked(licenseId: string): boolean {
+    this.wouldRevoke.push(licenseId);
     return false;
   }
   readAffiliates(): LicenseFile | null {

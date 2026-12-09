@@ -3,33 +3,58 @@
  * Pago por outro provedor é escrever outra classe que a implemente.
  */
 
-/** Assinatura ativa (cobrança recorrente autorizada), já com os dados que a licença precisa. */
-export interface ActiveSubscription {
+/**
+ * Pagamento de uma assinatura que foi aprovado em algum momento.
+ *  - "paid": o dinheiro continua com o vendedor (aprovado, ou em disputa ainda sem resultado);
+ *  - "reversed": foi devolvido (reembolso) ou contestado no cartão (chargeback).
+ */
+export interface SubscriptionPayment {
+  /** Quando foi aprovado (ISO 8601). O período pago começa aqui. */
+  approvedAt: string;
+  state: 'paid' | 'reversed';
+}
+
+/**
+ * Assinatura que tem pagamento recente, em qualquer situação: ativa, pausada ou cancelada.
+ * Quem cancela continua com o que já pagou, então a situação não decide a licença; o que
+ * decide são os pagamentos.
+ */
+export interface PaidSubscription {
   /** Identificador da assinatura no provedor. */
   id: string;
   /** Identificador do plano de assinatura no provedor. */
   planId: string;
-  /** E-mail do pagador, em minúsculas. */
+  /** E-mail do pagador, em minúsculas; '' quando o provedor não informa. */
   payerEmail: string;
-  /** Data da próxima cobrança (ISO 8601). */
-  nextPaymentAt: string;
+  /** A cobrança recorrente está autorizada hoje. */
+  active: boolean;
+  /** Pagamentos aprovados desde a data pedida, do mais novo para o mais antigo. */
+  payments: SubscriptionPayment[];
 }
 
 export interface ProviderListing {
-  subscriptions: ActiveSubscription[];
-  /** Assinaturas ativas que não puderam ser usadas (sem e-mail ou sem data de cobrança). */
-  incomplete: number;
+  /** Só as assinaturas com algum pagamento aprovado desde a data pedida. */
+  subscriptions: PaidSubscription[];
+  /** Assinaturas ativas do plano, com ou sem pagamento. */
+  active: number;
+  /**
+   * Assinaturas cujo pagamento foi lido do resumo da própria assinatura, porque as faturas
+   * dela não puderam ser lidas. Nessas, um estorno não é percebido.
+   */
+  fromSummary: number;
 }
 
 export interface PaymentProvider {
   /** Nome curto, gravado no campo `source` da licença. */
   readonly name: string;
   /**
-   * Lista todas as assinaturas ativas de um plano, percorrendo todas as páginas.
+   * Lista as assinaturas de um plano que têm pagamento aprovado desde `since`, percorrendo
+   * todas as páginas. A data da próxima cobrança não entra: ela avança mesmo quando a
+   * cobrança falha.
    * Qualquer falha de rede ou resposta inesperada lança ProviderError: o `sync` aborta sem
    * alterar nenhum arquivo.
    */
-  listActiveSubscriptions(planId: string): Promise<ProviderListing>;
+  listPaidSubscriptions(planId: string, since: Date): Promise<ProviderListing>;
 }
 
 /* ---------- Afiliados ---------- */
@@ -131,8 +156,12 @@ export interface PlanProvider {
 
 /** Falha ao consultar o provedor. A mensagem nunca contém e-mails, tokens ou segredos. */
 export class ProviderError extends Error {
-  constructor(message: string) {
+  /** Status HTTP da resposta, quando a falha foi uma recusa do provedor. */
+  readonly status: number | undefined;
+
+  constructor(message: string, status?: number) {
     super(message);
     this.name = 'ProviderError';
+    this.status = status;
   }
 }

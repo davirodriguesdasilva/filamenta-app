@@ -9,6 +9,7 @@ import {
   formatReport,
   issue,
   keygen,
+  link,
   maskEmail,
   parseArgs,
   plansCreate,
@@ -23,10 +24,12 @@ import {
 } from './commands.js';
 import { DEFAULT_AFFILIATES, MemoryAffiliatesStore } from './affiliates.js';
 import type { PlanSpec } from './config.js';
+import { MemoryLinksStore } from './links.js';
 import {
   ProviderError,
   type AffiliateProvider,
   type NewPlan,
+  type PaidSubscription,
   type PlanPayments,
   type PaymentProvider,
   type PlanProvider,
@@ -73,6 +76,7 @@ function context(overrides: Partial<CommandContext> = {}): CommandContext {
     plans: SPECS,
     pagesBaseUrl: PAGES,
     affiliates: new MemoryAffiliatesStore(),
+    links: new MemoryLinksStore(),
     now: () => NOW,
     out: (line) => lines.push(line),
     ...overrides,
@@ -369,9 +373,9 @@ describe('chave de assinatura', () => {
     let consulted = false;
     const provider: PaymentProvider = {
       name: 'mercadopago',
-      listActiveSubscriptions: () => {
+      listPaidSubscriptions: () => {
         consulted = true;
-        return Promise.resolve({ subscriptions: [], incomplete: 0 });
+        return Promise.resolve({ subscriptions: [], active: 0, fromSummary: 0 });
       },
     };
 
@@ -400,35 +404,224 @@ describe('revoke', () => {
     lines = [];
     expect(revoke(context(), { 'license-id': 'lic-1' })).toBe(false);
     expect(output()).toContain('já estava revogada');
-    expect(() => revoke(context(), {})).toThrow('--license-id');
+    expect(() => revoke(context(), {})).toThrow('--license-id ou --email');
+    expect(() => revoke(context(), { 'license-id': '  ' })).toThrow('--license-id ou --email');
+  });
+
+  it('com --email, revoga a licença publicada para o e-mail, sem mostrar o e-mail inteiro', () => {
+    const hash = publish(context(), { email: 'Cliente@Example.com', plan: 'pro', days: '30' });
+    const id = decodeLicense(store.read(hash)!.token)!.licenseId;
+    lines = [];
+
+    expect(revoke(context(), { email: 'cliente@example.com' })).toBe(true);
+
+    expect(store.readRevoked()).toEqual([id]);
+    expect(output()).not.toContain('cliente@example.com');
+    // O arquivo fica: é ele que impede o sync de emitir de novo para quem foi revogado.
+    expect(store.read(hash)).not.toBeNull();
+  });
+
+  it('com --email, segue o vínculo: revoga a licença da conta que usa o pagamento', () => {
+    const account = publish(context(), { email: 'conta@gmail.com', plan: 'pro', days: '30' });
+    const id = decodeLicense(store.read(account)!.token)!.licenseId;
+    const links = new MemoryLinksStore({ [licenseFileHash('pagador@outlook.com', SALT)]: account });
+
+    expect(revoke(context({ links }), { email: 'pagador@outlook.com' })).toBe(true);
+    expect(store.readRevoked()).toEqual([id]);
+  });
+
+  it('com --email, recusa quando não há licença publicada, o arquivo é de outra chave ou o e-mail é inválido', () => {
+    expect(() => revoke(context(), { email: 'ninguem@example.com' })).toThrow('Não há licença publicada para n***@example.com');
+    const other = generateLicenseKeyPair();
+    const hash = publish(context({ env: { LICENSE_PRIVATE_KEY: other.privateKey }, publicKey: '' }), {
+      email: 'a@example.com',
+      plan: 'pro',
+      days: '30',
+    });
+    expect(store.read(hash)).not.toBeNull();
+    expect(() => revoke(context(), { email: 'a@example.com' })).toThrow('Não há licença publicada');
+    expect(() => revoke(context(), { email: 'sem-arroba' })).toThrow('E-mail inválido');
+    expect(() => revoke(context(), { email: true })).toThrow('--email');
+    expect(store.readRevoked()).toEqual([]);
+  });
+});
+
+describe('link (vínculo de e-mail pelo atendimento)', () => {
+  const payer = licenseFileHash('pagador@outlook.com', SALT);
+  const account = licenseFileHash('conta@gmail.com', SALT);
+  const flags = { 'payer-email': 'Pagador@Outlook.com', 'account-email': 'Con.ta+app@gmail.com' };
+
+  /** Licença de assinatura já publicada num hash, como o sync deixaria. */
+  function subscriptionLicense(hash: string, id: string, source = 'mercadopago'): void {
+    const token = signLicense(
+      {
+        v: 1,
+        licenseId: id,
+        emailHash: hash,
+        plan: 'pro',
+        issuedAt: NOW.toISOString(),
+        expiresAt: '2026-12-13T14:00:00.000Z',
+        source,
+      },
+      keys.privateKey,
+    );
+    store.files.set(hash, { v: 1, token });
+  }
+
+  it('grava só os hashes dos dois e-mails e não mostra nenhum deles inteiro', () => {
+    const links = new MemoryLinksStore();
+
+    expect(link(context({ links }), flags)).toBe(true);
+
+    // O Gmail é reduzido à forma da conta: pontos e marcador não mudam o destino.
+    expect(links.read()).toEqual({ [payer]: account });
+    expect(output()).toContain('p***@outlook.com');
+    expect(output()).toContain('c***@gmail.com');
+    expect(output()).not.toContain('agador');
+    expect(output()).not.toContain('con.ta');
+    expect(output()).toContain('commit e push');
+    // A licença do e-mail de pagamento fica para o sync mover: nada é revogado aqui.
+    expect(store.readRevoked()).toEqual([]);
+  });
+
+  it('repetir o mesmo vínculo não grava de novo', () => {
+    const links = new MemoryLinksStore({ [payer]: account });
+    expect(link(context({ links }), flags)).toBe(false);
+    expect(links.writes).toBe(0);
+    expect(output()).toContain('já existe');
+  });
+
+  it('trocar a conta do vínculo revoga a licença da conta antiga', () => {
+    const old = licenseFileHash('antiga@gmail.com', SALT);
+    const links = new MemoryLinksStore({ [payer]: old });
+    subscriptionLicense(old, 'lic-antiga');
+
+    expect(link(context({ links }), flags)).toBe(true);
+
+    expect(links.read()).toEqual({ [payer]: account });
+    expect(store.readRevoked()).toEqual(['lic-antiga']);
+    expect(store.read(old)).toBeNull();
+    expect(output()).toContain('foi revogada');
+  });
+
+  it('--remove desfaz o vínculo e revoga a licença de assinatura da conta', () => {
+    const links = new MemoryLinksStore({ [payer]: account });
+    subscriptionLicense(account, 'lic-da-conta');
+
+    expect(link(context({ links }), { 'payer-email': 'pagador@outlook.com', remove: true })).toBe(true);
+
+    expect(links.read()).toEqual({});
+    expect(store.readRevoked()).toEqual(['lic-da-conta']);
+    expect(store.removals).toEqual([account]);
+    expect(output()).toContain('desfeito');
+
+    lines = [];
+    expect(link(context({ links }), { 'payer-email': 'pagador@outlook.com', remove: true })).toBe(false);
+    expect(output()).toContain('não tem vínculo');
+  });
+
+  it('ao desfazer, cortesia emitida à mão e arquivo ilegível ficam como estão', () => {
+    const links = new MemoryLinksStore({ [payer]: account });
+    subscriptionLicense(account, 'cortesia-1', 'cortesia');
+    expect(link(context({ links }), { 'payer-email': 'pagador@outlook.com', remove: true })).toBe(true);
+    expect(store.readRevoked()).toEqual([]);
+    expect(store.read(account)).not.toBeNull();
+
+    const again = new MemoryLinksStore({ [payer]: account });
+    store.files.set(account, { v: 1, token: 'isto-nao-e-um-token' });
+    expect(link(context({ links: again }), { 'payer-email': 'pagador@outlook.com', remove: true })).toBe(true);
+    expect(store.readRevoked()).toEqual([]);
+  });
+
+  it('recusa e-mails iguais, vínculo em cadeia e dados que faltam', () => {
+    const links = new MemoryLinksStore({ [payer]: account });
+    const ctx = context({ links });
+    expect(() => link(ctx, { 'payer-email': 'joao@gmail.com', 'account-email': 'j.o.a.o+x@googlemail.com' })).toThrow(
+      'são o mesmo',
+    );
+    // A conta de um vínculo não pode ser o pagador de outro, nem o contrário.
+    expect(() => link(ctx, { 'payer-email': 'outro@outlook.com', 'account-email': 'pagador@outlook.com' })).toThrow(
+      'é o e-mail de pagamento de outro vínculo',
+    );
+    expect(() => link(ctx, { 'payer-email': 'conta@gmail.com', 'account-email': 'terceiro@gmail.com' })).toThrow(
+      'recebe a licença de outro vínculo',
+    );
+    expect(() => link(ctx, { 'account-email': 'conta@gmail.com' })).toThrow('--payer-email');
+    expect(() => link(ctx, { 'payer-email': 'pagador@outlook.com' })).toThrow('--account-email');
+    expect(() => link(ctx, { 'payer-email': 'sem-arroba', 'account-email': 'conta@gmail.com' })).toThrow('E-mail inválido');
+    expect(() => link(context({ links, publicSalt: ' ' }), flags)).toThrow('Sal público');
+    expect(links.writes).toBe(0);
   });
 });
 
 describe('sync', () => {
-  const provider: PaymentProvider = {
+  /** Provedor de mentira: uma assinatura por plano, com os pagamentos dados. */
+  const paying = (
+    payerEmail: string,
+    payments: PaidSubscription['payments'] = [{ approvedAt: '2026-11-10T14:00:00.000Z', state: 'paid' }],
+    extra: { fromSummary?: number } = {},
+  ): PaymentProvider => ({
     name: 'mercadopago',
-    listActiveSubscriptions: (planId) =>
+    listPaidSubscriptions: (planId) =>
       Promise.resolve({
-        subscriptions: [{ id: 's1', planId, payerEmail: 'cliente@example.com', nextPaymentAt: '2027-01-02T00:00:00.000Z' }],
-        incomplete: 0,
+        subscriptions: [{ id: 's1', planId, payerEmail, active: true, payments }],
+        active: 1,
+        fromSummary: extra.fromSummary ?? 0,
       }),
-  };
+  });
+  const provider = paying('cliente@example.com');
   const empty: PaymentProvider = {
     name: 'mercadopago',
-    listActiveSubscriptions: () => Promise.resolve({ subscriptions: [], incomplete: 0 }),
+    listPaidSubscriptions: () => Promise.resolve({ subscriptions: [], active: 0, fromSummary: 0 }),
   };
 
   it('emite as licenças e mostra só contagens', async () => {
     const report = await sync(context({ provider }), {});
 
-    expect(report).toMatchObject({ plansChecked: 1, activeSubscriptions: 1, issued: 1 });
+    expect(report).toMatchObject({ plansChecked: 1, activeSubscriptions: 1, unpaidActive: 0, issued: 1 });
     // A licença e a lista de afiliados (vazia, mas publicada para o app ter o que conferir).
     expect(store.writes).toEqual([licenseFileHash('cliente@example.com', SALT), 'affiliates']);
     expect(lines).toEqual(formatReport(report!));
     expect(output()).not.toContain('@');
     const file = store.read(licenseFileHash('cliente@example.com', SALT))!;
     expect(output()).not.toContain(file.token);
-    expect(decodeLicense(file.token)?.expiresAt).toBe('2027-01-05T00:00:00.000Z');
+    // Período pago até 10/12 mais os 3 dias de folga.
+    expect(decodeLicense(file.token)).toMatchObject({
+      paidUntil: '2026-12-10T14:00:00.000Z',
+      expiresAt: '2026-12-13T14:00:00.000Z',
+    });
+    // Sem nada fora do normal, nenhum aviso.
+    expect(output()).not.toContain('Aviso');
+  });
+
+  it('o relatório tem uma linha por contagem', () => {
+    const report = {
+      plansChecked: 4,
+      activeSubscriptions: 12,
+      unpaidActive: 1,
+      issued: 2,
+      renewed: 3,
+      unchanged: 6,
+      revoked: 1,
+      incomplete: 0,
+      blockedByRevocation: 0,
+      summaryFallbacks: 0,
+      affiliatesListed: null,
+      affiliatesUpdated: false,
+    };
+    expect(formatReport(report)).toEqual([
+      'planos consultados:          4',
+      'assinaturas ativas:          12',
+      '  sem pagamento aprovado:    1',
+      'licenças novas:              2',
+      'licenças renovadas:          3',
+      'sem mudança:                 6',
+      'revogadas (estorno/vínculo): 1',
+      'pagas sem e-mail:            0',
+      'bloqueadas por revogação:    0',
+      'lidas pelo resumo:           0',
+      'afiliados publicados:        -',
+    ]);
   });
 
   it('--dry-run consulta tudo e não grava nada', async () => {
@@ -437,6 +630,50 @@ describe('sync', () => {
     expect(report?.issued).toBe(1);
     expect(store.writes).toEqual([]);
     expect(lines[0]).toContain('nenhum arquivo foi gravado');
+  });
+
+  it('--dry-run conta o estorno, mas não revoga nem apaga nada', async () => {
+    await sync(context({ provider }), {});
+    const hash = licenseFileHash('cliente@example.com', SALT);
+    const refunded = paying('cliente@example.com', [{ approvedAt: '2026-11-10T14:00:00.000Z', state: 'reversed' }]);
+
+    const simulated = await sync(context({ provider: refunded }), { 'dry-run': true });
+    expect(simulated?.revoked).toBe(1);
+    expect(store.readRevoked()).toEqual([]);
+    expect(store.read(hash)).not.toBeNull();
+
+    // De verdade: a licença é revogada e o arquivo sai.
+    const real = await sync(context({ provider: refunded }), {});
+    expect(real?.revoked).toBe(1);
+    expect(store.readRevoked()).toHaveLength(1);
+    expect(store.read(hash)).toBeNull();
+  });
+
+  it('aplica os vínculos de config/links.json', async () => {
+    const account = licenseFileHash('conta@gmail.com', SALT);
+    const links = new MemoryLinksStore({ [licenseFileHash('cliente@example.com', SALT)]: account });
+
+    await sync(context({ provider, links }), {});
+
+    expect(store.read(account)).not.toBeNull();
+    expect(store.read(licenseFileHash('cliente@example.com', SALT))).toBeNull();
+  });
+
+  it('avisa quando alguém pagou e ficou sem licença por falta de e-mail', async () => {
+    const report = await sync(context({ provider: paying('') }), {});
+
+    expect(report).toMatchObject({ incomplete: 1, issued: 0 });
+    expect(output()).toContain('Aviso: 1 assinatura(s) com pagamento aprovado, mas sem o e-mail do pagador');
+    expect(output()).toContain('"publish"');
+  });
+
+  it('avisa quando o pagamento veio do resumo da assinatura', async () => {
+    const env = { LICENSE_PRIVATE_KEY: keys.privateKey, GITHUB_ACTIONS: 'true' };
+    const report = await sync(context({ provider: paying('cliente@example.com', undefined, { fromSummary: 1 }), env }), {});
+
+    expect(report).toMatchObject({ summaryFallbacks: 1, issued: 1 });
+    expect(output()).toContain('::warning::1 assinatura(s) sem pagamento legível nas faturas');
+    expect(output()).toContain('lidas pelo resumo:           1');
   });
 
   it('sem IDs de plano configurados, encerra sem exigir segredos', async () => {
@@ -493,6 +730,9 @@ describe('ajuda', () => {
       'verify',
       'publish',
       'revoke',
+      'link',
+      '--payer-email',
+      '--account-email',
       'sync',
       'check-key',
       'plans-create',
@@ -575,16 +815,16 @@ describe('afiliados', () => {
     const asked: string[] = [];
     const provider: PaymentProvider = {
       name: 'mercadopago',
-      listActiveSubscriptions: (planId) => {
+      listPaidSubscriptions: (planId) => {
         asked.push(planId);
-        return Promise.resolve({ subscriptions: [], incomplete: 0 });
+        return Promise.resolve({ subscriptions: [], active: 0, fromSummary: 0 });
       },
     };
     const report = await sync(context({ affiliates, bindings: TWO, provider }), {});
 
     expect(asked).toEqual(['plano-pro', 'plano-pro-anual', 'copiaplanopro', 'copiaplanoproanual']);
     expect(report).toMatchObject({ affiliatesListed: 1, affiliatesUpdated: true });
-    expect(output()).toContain('afiliados publicados:      1 (lista atualizada)');
+    expect(output()).toContain('afiliados publicados:        1 (lista atualizada)');
   });
 
   it('gera o relatório do mês passado em Markdown e CSV e mostra só os totais', async () => {

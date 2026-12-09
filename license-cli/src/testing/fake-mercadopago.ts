@@ -17,6 +17,8 @@ export interface FakePayment {
   amount?: number;
   /** date_created da fatura. */
   invoiceDate?: string;
+  /** Situação que a FATURA mostra (padrão: a do pagamento). Serve para simular fatura atrasada. */
+  invoiceStatus?: string;
 }
 
 export interface FakeSubscription {
@@ -33,6 +35,10 @@ export interface FakeSubscription {
   createdAt?: string;
   /** payer_id (null = ausente). Padrão: 123123123. */
   payerId?: number | null;
+  /** last_modified (null = ausente). Padrão: 2026-01-02, a mesma data de criação. */
+  lastModified?: string | null;
+  /** Resumo da assinatura (charged_quantity, last_charged_date, semaphore...). Padrão: ausente. */
+  summarized?: Record<string, unknown>;
 }
 
 /** Plano de assinatura, como o GET /preapproval_plan/{id} devolve. */
@@ -152,7 +158,10 @@ export class FakeMercadoPago {
       status: subscription.status,
       reason: 'Filamenta',
       date_created: subscription.createdAt ?? '2026-01-02T11:59:52.581-04:00',
-      last_modified: '2026-01-02T11:59:52.581-04:00',
+      ...(subscription.lastModified === null
+        ? {}
+        : { last_modified: subscription.lastModified ?? '2026-01-02T11:59:52.581-04:00' }),
+      ...(subscription.summarized === undefined ? {} : { summarized: subscription.summarized }),
       preapproval_plan_id: subscription.planId,
       ...(subscription.nextPaymentDate === null
         ? {}
@@ -191,7 +200,7 @@ export class FakeMercadoPago {
       preapproval_id: id,
       status: 'processed',
       ...(payment.invoiceDate === undefined ? {} : { date_created: payment.invoiceDate }),
-      payment: { id: payment.id, status: payment.status, status_detail: 'accredited' },
+      payment: { id: payment.id, status: payment.invoiceStatus ?? payment.status, status_detail: 'accredited' },
     }));
     const offset = Number(url.searchParams.get('offset') ?? '0');
     const limit = Math.min(Number(url.searchParams.get('limit') ?? '10'), this.maxPageSize);

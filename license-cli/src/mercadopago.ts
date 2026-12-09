@@ -18,25 +18,35 @@
  *    A documentação não lista os valores aceitos: os usados aqui são os tipos de pagamento do
  *    Mercado Pago (credit_card, account_money, ticket para boleto, bank_transfer para Pix...).
  *
- * Por isso o e-mail é procurado em cascata: no item da busca, no detalhe da assinatura e, por
- * último, no pagador de um pagamento aprovado daquela assinatura.
+ * O que libera a licença é o PAGAMENTO, não a situação da assinatura nem a data da próxima
+ * cobrança (essa data avança mesmo quando a cobrança é recusada). Para cada assinatura:
+ *  1. as faturas dela (authorized_payments) dizem quais pagamentos existem;
+ *  2. o pagamento (v1/payments) diz a situação de hoje e quando foi aprovado. A situação que
+ *     vem na fatura não é usada para liberar: ela pode estar atrasada depois de um estorno;
+ *  3. se as faturas não trouxerem nenhum pagamento aprovado, vale o resumo da própria
+ *     assinatura (`summarized`: quantas cobranças foram feitas e a data da última), desde que
+ *     o farol dela não indique cobrança com problema. É a rede de segurança para um cliente
+ *     que pagou não ficar sem licença se as faturas vierem diferentes do esperado; o sync
+ *     conta e avisa quando isso acontece, porque por esse caminho um estorno não é percebido.
+ *
+ * O e-mail é procurado em cascata: no item da busca, no pagador do pagamento e, por último,
+ * no detalhe da assinatura.
  *
  * ATENÇÃO: a documentação não lista os valores de `status` nem os parâmetros de paginação
- * da busca. Este código assume status "authorized" para assinatura ativa e paginação por
- * offset/limit (os campos que voltam em `paging`). Para não depender do que não está
- * documentado:
+ * da busca. Este código assume status "authorized" para assinatura ativa, "pending" para
+ * assinatura ainda sem meio de pagamento e paginação por offset/limit (os campos que voltam
+ * em `paging`). Para não depender do que não está documentado:
  *  - o status NÃO é enviado como filtro: todas as assinaturas do plano são lidas e o status
  *    é conferido aqui (um filtro com valor errado devolveria uma lista vazia sem erro);
  *  - a paginação para quando uma página não traz nenhuma assinatura nova, mesmo que a API
  *    ignore o offset.
- * Rode `sync --dry-run` com credenciais de teste antes de confiar nele em produção (veja o
- * README).
+ * Acompanhe a primeira assinatura de verdade pelo resumo da execução (veja o README).
  */
 import {
   ProviderError,
-  type ActiveSubscription,
   type AffiliateProvider,
   type NewPlan,
+  type PaidSubscription,
   type PaymentProvider,
   type PaymentRecord,
   type PlanCopy,
@@ -44,6 +54,7 @@ import {
   type PlanProvider,
   type PlanRecord,
   type ProviderListing,
+  type SubscriptionPayment,
   type SubscriptionRecord,
 } from './provider.js';
 import { isMercadoPagoPlanLink } from './vendor/license-format.js';
@@ -52,7 +63,23 @@ const API_BASE = 'https://api.mercadopago.com';
 const PAGE_SIZE = 50;
 /** Trava de segurança contra paginação que não avança. */
 const MAX_PAGES = 2000;
+/** Nome gravado no campo `source` das licenças emitidas pelo sync. */
+export const PROVIDER_NAME = 'mercadopago';
 const ACTIVE_STATUS = 'authorized';
+/** Assinatura ainda sem meio de pagamento: nunca houve cobrança. */
+const PENDING_STATUS = 'pending';
+/** Pagamento que continua valendo: aprovado, ou em disputa ainda sem resultado. */
+const PAID = new Set(['approved', 'in_mediation']);
+/** Pagamento aprovado que foi desfeito: reembolso ou contestação no cartão. */
+const REVERSED = new Set(['refunded', 'charged_back']);
+/** Pagamento que não foi nem será aprovado; uma nova tentativa gera outro pagamento. */
+const NEVER_APPROVED = new Set(['rejected', 'cancelled']);
+/** Farol da assinatura quando há cobrança atrasada ou recusada. */
+const TROUBLED = new Set(['yellow', 'red']);
+/** A fatura nasce no dia da cobrança; a aprovação pode vir dias depois (novas tentativas). */
+const INVOICE_MARGIN_MS = 15 * 86_400_000;
+/** Limite de pagamentos consultados por assinatura a cada execução. */
+const MAX_PAYMENT_CHECKS = 8;
 
 export type FetchLike = (
   url: string,
@@ -75,6 +102,18 @@ export interface MercadoPagoOptions {
 }
 
 type Json = Record<string, unknown>;
+
+/**
+ * Caminho como aparece nas mensagens de erro. O log do Actions é público: o número da
+ * assinatura ou do pagamento de um cliente não é escrito. IDs de plano são públicos e ficam.
+ */
+function shownPath(path: string): string {
+  for (const prefix of ['/preapproval/', '/v1/payments/']) {
+    const rest = path.startsWith(prefix) ? path.slice(prefix.length) : '';
+    if (rest !== '' && rest !== 'search' && !rest.includes('/')) return `${prefix}…`;
+  }
+  return path;
+}
 
 function isObject(value: unknown): value is Json {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -162,8 +201,25 @@ function isoOrEmpty(value: unknown): string {
   return raw === '' || Number.isNaN(time) ? '' : new Date(time).toISOString();
 }
 
+/**
+ * Data da última cobrança feita, pelo resumo da própria assinatura; null se não houve cobrança,
+ * se o resumo não veio ou se o farol indica cobrança atrasada ou recusada.
+ */
+function lastCharge(subscription: Json): number | null {
+  const summary = subscription['summarized'];
+  if (!isObject(summary) || TROUBLED.has(text(summary['semaphore']))) return null;
+  const charges = Number(summary['charged_quantity']);
+  const at = Date.parse(text(summary['last_charged_date']));
+  return Number.isFinite(charges) && charges >= 1 && !Number.isNaN(at) ? at : null;
+}
+
+/** Ordem dos IDs de pagamento (numéricos e crescentes no tempo), sem perder precisão. */
+function comparePaymentIds(a: string, b: string): number {
+  return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+}
+
 export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider, PlanProvider {
-  readonly name = 'mercadopago';
+  readonly name = PROVIDER_NAME;
   private readonly accessToken: string;
   private readonly fetchImpl: FetchLike;
   private readonly timeoutMs: number;
@@ -193,20 +249,24 @@ export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider, 
         status = response.status;
         if (response.ok) {
           const body = await response.json();
-          if (!isObject(body)) throw new ProviderError(`Mercado Pago: resposta inesperada em ${path}.`);
+          if (!isObject(body)) {
+            throw new ProviderError(`Mercado Pago: resposta inesperada em ${shownPath(path)}.`, status);
+          }
           return body;
         }
       } catch (error) {
         if (error instanceof ProviderError) throw error;
         // Falha de rede ou tempo esgotado: tenta de novo, sem repassar o erro original
         // (ele pode citar a URL completa).
-        if (attempt >= this.retries) throw new ProviderError(`Mercado Pago: falha de rede em ${path}.`);
+        if (attempt >= this.retries) {
+          throw new ProviderError(`Mercado Pago: falha de rede em ${shownPath(path)}.`);
+        }
         await this.sleep(500 * 2 ** attempt);
         continue;
       }
       const temporary = status === 429 || status >= 500;
       if (!temporary || attempt >= this.retries) {
-        throw new ProviderError(`Mercado Pago: HTTP ${status} em ${path}.`);
+        throw new ProviderError(`Mercado Pago: HTTP ${status} em ${shownPath(path)}.`, status);
       }
       await this.sleep(500 * 2 ** attempt);
     }
@@ -242,30 +302,69 @@ export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider, 
     return body;
   }
 
-  /** E-mail do pagador de um pagamento aprovado da assinatura, ou ''. */
-  private async emailFromPayments(subscriptionId: string): Promise<string> {
-    const invoices = await this.get('/authorized_payments/search', { preapproval_id: subscriptionId });
-    const results = Array.isArray(invoices['results']) ? invoices['results'] : [];
-    for (const invoice of results) {
-      if (!isObject(invoice) || !isObject(invoice['payment'])) continue;
-      const payment = invoice['payment'];
-      if (text(payment['status']) !== 'approved') continue;
-      const paymentId = text(payment['id']);
-      if (!/^\d+$/.test(paymentId)) continue;
-      const detail = await this.get(`/v1/payments/${paymentId}`);
-      const email = isObject(detail['payer']) ? emailOf(detail['payer']['email']) : '';
-      if (email) return email;
+  /**
+   * Pagamentos da assinatura aprovados desde `sinceMs`, do mais novo para o mais antigo. Para
+   * no primeiro que continua valendo: os anteriores não mudam o período pago. Devolve também
+   * o e-mail do pagador, quando o pagamento o traz.
+   */
+  private async recentPayments(
+    subscriptionId: string,
+    sinceMs: number,
+  ): Promise<{ payments: SubscriptionPayment[]; email: string }> {
+    const invoices: Array<{ paymentId: string; status: string; at: number }> = [];
+    try {
+      await this.eachResult('/authorized_payments/search', { preapproval_id: subscriptionId }, (raw) => {
+        if (!isObject(raw['payment'])) return;
+        const paymentId = text(raw['payment']['id']);
+        if (!/^\d+$/.test(paymentId)) return;
+        const at = Date.parse(text(raw['date_created']) || text(raw['debit_date']));
+        // Fatura sem data conta como nova: não dá para saber que é antiga.
+        invoices.push({
+          paymentId,
+          status: text(raw['payment']['status']),
+          at: Number.isNaN(at) ? Number.POSITIVE_INFINITY : at,
+        });
+      });
+    } catch (error) {
+      // A busca de faturas recusada de vez (400 ou 404) ou respondida num formato desconhecido
+      // (200 sem a lista) não derruba a sincronização de todos: esta assinatura fica sem
+      // faturas e quem chama recorre ao resumo dela. Erro temporário, de rede ou de credencial
+      // continua abortando.
+      if (error instanceof ProviderError && [200, 400, 404].includes(error.status ?? 0)) {
+        return { payments: [], email: '' };
+      }
+      throw error;
     }
-    return '';
+    // Mais novas primeiro; no empate (ou sem data), o pagamento de ID maior é o mais novo.
+    invoices.sort((a, b) => b.at - a.at || comparePaymentIds(b.paymentId, a.paymentId));
+
+    const payments: SubscriptionPayment[] = [];
+    let email = '';
+    let checks = 0;
+    for (const invoice of invoices) {
+      if (invoice.at < sinceMs - INVOICE_MARGIN_MS) break;
+      if (NEVER_APPROVED.has(invoice.status)) continue;
+      if (checks >= MAX_PAYMENT_CHECKS) break;
+      checks += 1;
+      const detail = await this.get(`/v1/payments/${invoice.paymentId}`);
+      if (email === '' && isObject(detail['payer'])) email = emailOf(detail['payer']['email']);
+      const approvedAt = isoOrEmpty(detail['date_approved']);
+      if (approvedAt === '') continue;
+      // Daqui para trás tudo é mais antigo que o período que interessa.
+      if (Date.parse(approvedAt) < sinceMs) break;
+      const status = text(detail['status']);
+      const state = PAID.has(status) ? 'paid' : REVERSED.has(status) ? 'reversed' : null;
+      if (state === null) continue;
+      payments.push({ approvedAt, state });
+      if (state === 'paid') break;
+    }
+    return { payments, email };
   }
 
-  private async resolveEmail(item: Json, subscriptionId: string): Promise<string> {
-    const direct = emailOf(item['payer_email']);
-    if (direct) return direct;
+  /** E-mail do pagador no detalhe da assinatura, ou ''. */
+  private async detailEmail(subscriptionId: string): Promise<string> {
     const detail = await this.get(`/preapproval/${encodeURIComponent(subscriptionId)}`);
-    const fromDetail = emailOf(detail['payer_email']);
-    if (fromDetail) return fromDetail;
-    return this.emailFromPayments(subscriptionId);
+    return emailOf(detail['payer_email']);
   }
 
   /**
@@ -284,7 +383,7 @@ export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider, 
       if (page >= MAX_PAGES) throw new ProviderError('Mercado Pago: paginação não termina.');
       const body = await this.get(path, { ...query, offset: String(offset), limit: String(PAGE_SIZE) });
       if (!Array.isArray(body['results'])) {
-        throw new ProviderError(`Mercado Pago: resposta sem a lista "results" em ${path}.`);
+        throw new ProviderError(`Mercado Pago: resposta sem a lista "results" em ${path}.`, 200);
       }
       const results = body['results'];
       let fresh = 0;
@@ -304,32 +403,39 @@ export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider, 
     }
   }
 
-  async listActiveSubscriptions(planId: string): Promise<ProviderListing> {
-    const subscriptions: ActiveSubscription[] = [];
-    let incomplete = 0;
+  async listPaidSubscriptions(planId: string, since: Date): Promise<ProviderListing> {
+    const sinceMs = since.getTime();
+    const subscriptions: PaidSubscription[] = [];
+    let active = 0;
+    let fromSummary = 0;
     await this.eachResult('/preapproval/search', { preapproval_plan_id: planId }, async (raw, id) => {
-      // Status e plano são conferidos aqui: não dependemos de a API filtrar.
-      if (text(raw['status']) !== ACTIVE_STATUS) return;
+      // O plano é conferido aqui: não dependemos de a API filtrar.
       if (text(raw['preapproval_plan_id']) !== planId) return;
+      const status = text(raw['status']);
+      const isActive = status === ACTIVE_STATUS;
+      if (isActive) active += 1;
+      if (status === PENDING_STATUS) return;
 
-      const nextPayment = text(raw['next_payment_date']);
-      if (nextPayment === '' || Number.isNaN(Date.parse(nextPayment))) {
-        incomplete += 1;
-        return;
+      const charged = lastCharge(raw);
+      const chargedRecently = charged !== null && charged >= sinceMs;
+      if (!isActive && !chargedRecently) {
+        // Cancelada ou pausada há mais de um ciclo e sem cobrança recente: o que foi pago já
+        // venceu, não há o que conferir. Sem a data da mudança, confere mesmo assim.
+        const modified = Date.parse(text(raw['last_modified']));
+        if (!Number.isNaN(modified) && modified < sinceMs) return;
       }
-      const payerEmail = await this.resolveEmail(raw, id);
-      if (payerEmail === '') {
-        incomplete += 1;
-        return;
-      }
-      subscriptions.push({
-        id,
-        planId,
-        payerEmail,
-        nextPaymentAt: new Date(nextPayment).toISOString(),
-      });
+
+      const found = await this.recentPayments(id, sinceMs);
+      let payments = found.payments;
+      const usedSummary = payments.length === 0 && chargedRecently;
+      if (usedSummary) payments = [{ approvedAt: new Date(charged).toISOString(), state: 'paid' }];
+      if (payments.length === 0) return;
+
+      const payerEmail = emailOf(raw['payer_email']) || found.email || (await this.detailEmail(id));
+      if (usedSummary) fromSummary += 1;
+      subscriptions.push({ id, planId, payerEmail, active: isActive, payments });
     });
-    return { subscriptions, incomplete };
+    return { subscriptions, active, fromSummary };
   }
 
   /* ---------- Afiliados ---------- */

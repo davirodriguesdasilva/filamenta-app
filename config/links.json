@@ -1,0 +1,5 @@
+{
+  "_comentario": "Vínculos de e-mail: hash do e-mail usado no pagamento → hash da conta Google que usa a licença. Gerenciado pelo license-cli (comando link). Arquivo público: só hashes, nunca e-mails.",
+  "v": 1,
+  "links": {}
+}

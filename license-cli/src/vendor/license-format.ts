@@ -13,6 +13,12 @@
  * consegue lê-lo. Por isso o token leva o HASH do e-mail (o mesmo que dá nome ao arquivo),
  * nunca o e-mail. A especificação previa o campo `email`; o hash mantém a mesma regra de
  * aceite (seção 12.2) sem publicar a lista de clientes.
+ *
+ * Como o token é público, ele só vale no app de quem prova ser o dono do e-mail: a conta Google
+ * conectada ou um e-mail de pagamento confirmado pelo Google. Por isso também a validade é
+ * curta: a licença de um plano pago é reemitida a cada poucos dias enquanto o pagamento estiver
+ * em dia (`expiresAt`), e o fim do período pago vai à parte, só para exibir (`paidUntil`).
+ * Um estorno deixa de valer em semanas mesmo num app que nunca mais baixe a lista de revogadas.
  */
 import {
   createHash,
@@ -36,9 +42,15 @@ export interface LicensePayload {
   plan: LicensePlan;
   /** ISO 8601 (UTC). */
   issuedAt: string;
+  /** Até quando ESTE token vale. Nas assinaturas é curto: o sync reemite antes de vencer. */
   expiresAt: string;
   /** Origem: "mercadopago", "cortesia", "manual"... */
   source: string;
+  /**
+   * Fim do período já pago (ISO 8601), só para mostrar ao cliente. Ausente nas licenças
+   * emitidas à mão, em que a validade do token é a própria data final.
+   */
+  paidUntil?: string;
 }
 
 export type VerifyFailure =
@@ -49,6 +61,23 @@ export type VerifyResult =
 
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
+}
+
+const GMAIL_DOMAINS = new Set(['gmail.com', 'googlemail.com']);
+
+/**
+ * Forma do e-mail que entra no hash da licença. No Gmail, os pontos e o que vem depois de "+"
+ * não mudam a conta: "joao.silva+loja@gmail.com" e "joaosilva@gmail.com" são a mesma caixa, e
+ * "googlemail.com" é o mesmo domínio. Sem esta regra, quem digita o endereço de um jeito no
+ * pagamento e tem a conta escrita de outro ficaria sem a licença. Nos outros domínios (inclusive
+ * contas de trabalho no Google), só maiúsculas e espaços são ignorados.
+ */
+export function canonicalEmail(email: string): string {
+  const normalized = normalizeEmail(email);
+  const at = normalized.lastIndexOf('@');
+  if (at <= 0 || !GMAIL_DOMAINS.has(normalized.slice(at + 1))) return normalized;
+  const local = (normalized.slice(0, at).split('+')[0] ?? '').replaceAll('.', '');
+  return local === '' ? normalized : `${local}@gmail.com`;
 }
 
 function toBase64Url(data: Buffer): string {
@@ -103,7 +132,8 @@ export function isValidPayload(value: unknown): value is LicensePayload {
     (p['plan'] === 'pro' || p['plan'] === 'farm') &&
     isIsoDate(p['issuedAt']) &&
     isIsoDate(p['expiresAt']) &&
-    typeof p['source'] === 'string'
+    typeof p['source'] === 'string' &&
+    (p['paidUntil'] === undefined || isIsoDate(p['paidUntil']))
   );
 }
 
@@ -118,6 +148,7 @@ export function signLicense(payload: LicensePayload, privateKey: KeyObject | str
     issuedAt: payload.issuedAt,
     expiresAt: payload.expiresAt,
     source: payload.source,
+    ...(payload.paidUntil === undefined ? {} : { paidUntil: payload.paidUntil }),
   };
   if (!isValidPayload(normalized)) throw new Error('Payload de licença inválido');
   const key = typeof privateKey === 'string' ? loadPrivateKey(privateKey) : privateKey;
@@ -202,12 +233,12 @@ export function verifyLicense(token: string, publicKey: KeyObject | string): Ver
 }
 
 /**
- * Hash do e-mail: sha256(email + ":" + SALT_PUBLICO), em hexadecimal. É o nome do arquivo
- * publicado e o campo `emailHash` do token.
+ * Hash do e-mail: sha256(email + ":" + SALT_PUBLICO), em hexadecimal, com o e-mail na forma
+ * de `canonicalEmail`. É o nome do arquivo publicado e o campo `emailHash` do token.
  */
 export function licenseFileHash(email: string, publicSalt: string): string {
   return createHash('sha256')
-    .update(`${normalizeEmail(email)}:${publicSalt}`, 'utf8')
+    .update(`${canonicalEmail(email)}:${publicSalt}`, 'utf8')
     .digest('hex');
 }
 
@@ -252,7 +283,7 @@ export function emailHashes(
 
 /**
  * Regra de aceite do app (seção 12.2): assinatura válida, não revogada e e-mail igual ao da
- * conta Google ou ao "e-mail de pagamento" informado. Como o token só traz o hash do e-mail,
+ * conta Google ou ao "e-mail de pagamento" confirmado. Como o token só traz o hash do e-mail,
  * a comparação é entre hashes (veja `emailHashes`). A validade é avaliada à parte, porque
  * uma licença vencida ainda conta para o período de tolerância.
  */

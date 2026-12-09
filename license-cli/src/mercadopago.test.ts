@@ -5,6 +5,10 @@ import { FakeMercadoPago, TEST_ACCESS_TOKEN, type FakeSubscription } from './tes
 
 const PLAN = 'plano-pro-mensal';
 const OTHER_PLAN = 'plano-farm-mensal';
+/** Início do período que interessa a um plano mensal consultado em 07/12/2026. */
+const SINCE = new Date('2026-11-04T12:00:00.000Z');
+/** Aprovação padrão dos pagamentos "approved" do Mercado Pago de mentira, em UTC. */
+const APPROVED = '2026-11-10T14:00:00.000Z';
 /** payment_methods_allowed dos termos de uso: cartão de crédito e saldo, sem meios avulsos. */
 const TERMS_PAYMENTS = { payment_types: [{ id: 'account_money' }, { id: 'credit_card' }], payment_methods: [] };
 
@@ -28,54 +32,65 @@ function provider(overrides: { retries?: number; accessToken?: string } = {}): M
   });
 }
 
+/** Assinaturas ativas, cada uma com e-mail na busca e um pagamento aprovado. */
 function many(count: number, extra: Partial<FakeSubscription> = {}): FakeSubscription[] {
   return Array.from({ length: count }, (_, index) => ({
     id: `sub-${String(index).padStart(3, '0')}`,
     planId: PLAN,
     status: 'authorized',
     searchEmail: `cliente${index}@example.com`,
+    payments: [{ id: 1000 + index, status: 'approved' }],
     ...extra,
   }));
 }
+
+const searches = (): string[] => mp.calls.filter((c) => c.startsWith('/preapproval/search'));
+const paymentChecks = (): string[] => mp.calls.filter((c) => c.startsWith('/v1/payments/'));
+const offsets = (): Array<string | null> => searches().map((c) => new URL(`http://x${c}`).searchParams.get('offset'));
 
 describe('busca de assinaturas', () => {
   it('envia o token no cabeçalho e o plano na consulta, sem filtro de status', async () => {
     mp.subscriptions = many(1);
 
-    await provider().listActiveSubscriptions(PLAN);
+    await provider().listPaidSubscriptions(PLAN, SINCE);
 
-    expect(mp.authHeaders).toEqual([`Bearer ${TEST_ACCESS_TOKEN}`]);
-    expect(mp.calls).toEqual([`/preapproval/search?preapproval_plan_id=${PLAN}&offset=0&limit=50`]);
+    expect(new Set(mp.authHeaders)).toEqual(new Set([`Bearer ${TEST_ACCESS_TOKEN}`]));
+    expect(mp.calls).toEqual([
+      `/preapproval/search?preapproval_plan_id=${PLAN}&offset=0&limit=50`,
+      '/authorized_payments/search?preapproval_id=sub-000&offset=0&limit=50',
+      '/v1/payments/1000',
+    ]);
   });
 
   it('percorre todas as páginas', async () => {
     mp.subscriptions = many(120);
 
-    const listing = await provider().listActiveSubscriptions(PLAN);
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
 
     expect(listing.subscriptions).toHaveLength(120);
+    expect(listing.active).toBe(120);
     expect(new Set(listing.subscriptions.map((s) => s.id)).size).toBe(120);
-    expect(mp.calls.map((c) => new URL(`http://x${c}`).searchParams.get('offset'))).toEqual(['0', '50', '100']);
+    expect(offsets()).toEqual(['0', '50', '100']);
   });
 
   it('avança pelo tamanho real da página quando a API devolve menos que o pedido', async () => {
     mp.subscriptions = many(25);
     mp.maxPageSize = 10;
 
-    const listing = await provider().listActiveSubscriptions(PLAN);
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
 
     expect(listing.subscriptions).toHaveLength(25);
-    expect(mp.calls.map((c) => new URL(`http://x${c}`).searchParams.get('offset'))).toEqual(['0', '10', '20']);
+    expect(offsets()).toEqual(['0', '10', '20']);
   });
 
   it('sem o bloco paging, para na primeira página vazia', async () => {
     mp.subscriptions = many(60);
     mp.omitPaging = true;
 
-    const listing = await provider().listActiveSubscriptions(PLAN);
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
 
     expect(listing.subscriptions).toHaveLength(60);
-    expect(mp.calls).toHaveLength(3);
+    expect(searches()).toHaveLength(3);
   });
 
   it('não entra em laço nem duplica se a API ignorar o offset', async () => {
@@ -83,65 +98,68 @@ describe('busca de assinaturas', () => {
     mp.ignoreOffset = true;
     mp.omitPaging = true;
 
-    const listing = await provider().listActiveSubscriptions(PLAN);
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
 
     expect(listing.subscriptions).toHaveLength(50);
-    expect(mp.calls).toHaveLength(2);
+    expect(searches()).toHaveLength(2);
   });
 
-  it('considera ativa só a assinatura com status authorized', async () => {
+  it('a situação da assinatura não decide: entra quem tem pagamento recente', async () => {
+    const recent = '2026-12-01T10:00:00.000-04:00';
     mp.subscriptions = [
-      { id: 'a', planId: PLAN, status: 'authorized', searchEmail: 'a@example.com' },
-      { id: 'b', planId: PLAN, status: 'paused', searchEmail: 'b@example.com' },
-      { id: 'c', planId: PLAN, status: 'cancelled', searchEmail: 'c@example.com' },
-      { id: 'd', planId: PLAN, status: 'pending', searchEmail: 'd@example.com' },
+      { id: 'a', planId: PLAN, status: 'authorized', searchEmail: 'a@example.com', payments: [{ id: 1, status: 'approved' }] },
+      { id: 'b', planId: PLAN, status: 'paused', searchEmail: 'b@example.com', lastModified: recent, payments: [{ id: 2, status: 'approved' }] },
+      { id: 'c', planId: PLAN, status: 'cancelled', searchEmail: 'c@example.com', lastModified: recent, payments: [{ id: 3, status: 'approved' }] },
+      // Sem meio de pagamento: nunca houve cobrança, nem é consultada.
+      { id: 'd', planId: PLAN, status: 'pending', searchEmail: 'd@example.com', payments: [{ id: 4, status: 'approved' }] },
+      // Cancelada há mais de um ciclo: o que foi pago já venceu, nem é consultada.
+      { id: 'e', planId: PLAN, status: 'cancelled', searchEmail: 'e@example.com', payments: [{ id: 5, status: 'approved' }] },
+      // Ativa, mas sem pagamento nenhum: conta como ativa e não entra na lista.
+      { id: 'f', planId: PLAN, status: 'authorized', searchEmail: 'f@example.com' },
     ];
 
-    const listing = await provider().listActiveSubscriptions(PLAN);
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
 
-    expect(listing.subscriptions.map((s) => s.id)).toEqual(['a']);
-    expect(listing.incomplete).toBe(0);
+    expect(listing.subscriptions.map((s) => [s.id, s.active])).toEqual([
+      ['a', true],
+      ['b', false],
+      ['c', false],
+    ]);
+    expect(listing.active).toBe(2);
+    expect(paymentChecks()).toEqual(['/v1/payments/1', '/v1/payments/2', '/v1/payments/3']);
+  });
+
+  it('cancelada sem a data da mudança, ou com cobrança recente no resumo, é conferida mesmo assim', async () => {
+    mp.subscriptions = [
+      { id: 'a', planId: PLAN, status: 'cancelled', searchEmail: 'a@example.com', lastModified: null, payments: [{ id: 1, status: 'approved' }] },
+      {
+        id: 'b',
+        planId: PLAN,
+        status: 'cancelled',
+        searchEmail: 'b@example.com',
+        summarized: { charged_quantity: 3, last_charged_date: '2026-11-20T10:00:00.000-04:00', semaphore: 'green' },
+        payments: [{ id: 2, status: 'approved' }],
+      },
+    ];
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing.subscriptions.map((s) => s.id)).toEqual(['a', 'b']);
+    expect(listing.active).toBe(0);
+    expect(listing.fromSummary).toBe(0);
   });
 
   it('confere o plano de cada item mesmo se a API ignorar o filtro', async () => {
     mp.ignorePlanFilter = true;
     mp.subscriptions = [
-      { id: 'a', planId: PLAN, status: 'authorized', searchEmail: 'a@example.com' },
-      { id: 'b', planId: OTHER_PLAN, status: 'authorized', searchEmail: 'b@example.com' },
+      { id: 'a', planId: PLAN, status: 'authorized', searchEmail: 'a@example.com', payments: [{ id: 1, status: 'approved' }] },
+      { id: 'b', planId: OTHER_PLAN, status: 'authorized', searchEmail: 'b@example.com', payments: [{ id: 2, status: 'approved' }] },
     ];
 
-    const listing = await provider().listActiveSubscriptions(PLAN);
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
 
     expect(listing.subscriptions.map((s) => s.id)).toEqual(['a']);
-  });
-
-  it('normaliza a data da próxima cobrança para UTC', async () => {
-    mp.subscriptions = [
-      {
-        id: 'a',
-        planId: PLAN,
-        status: 'authorized',
-        searchEmail: 'a@example.com',
-        nextPaymentDate: '2027-01-02T11:59:52.581-04:00',
-      },
-    ];
-
-    const listing = await provider().listActiveSubscriptions(PLAN);
-
-    expect(listing.subscriptions).toEqual([
-      { id: 'a', planId: PLAN, payerEmail: 'a@example.com', nextPaymentAt: '2027-01-02T15:59:52.581Z' },
-    ]);
-  });
-
-  it('assinatura ativa sem data de cobrança válida fica como incompleta', async () => {
-    mp.subscriptions = [
-      { id: 'a', planId: PLAN, status: 'authorized', searchEmail: 'a@example.com', nextPaymentDate: null },
-      { id: 'b', planId: PLAN, status: 'authorized', searchEmail: 'b@example.com', nextPaymentDate: 'em breve' },
-    ];
-
-    const listing = await provider().listActiveSubscriptions(PLAN);
-
-    expect(listing).toEqual({ subscriptions: [], incomplete: 2 });
+    expect(listing.active).toBe(1);
   });
 
   it('ignora itens malformados da lista', async () => {
@@ -152,91 +170,422 @@ describe('busca de assinaturas', () => {
       },
     });
 
-    const listing = await provider().listActiveSubscriptions(PLAN);
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
 
-    // O item sem id é descartado; o de id numérico é lido, mas não tem data de cobrança.
-    expect(listing).toEqual({ subscriptions: [], incomplete: 1 });
+    // O item sem id é descartado; o de id numérico é lido, mas não tem pagamento.
+    expect(listing).toEqual({ subscriptions: [], active: 1, fromSummary: 0 });
+  });
+});
+
+describe('pagamentos da assinatura', () => {
+  it('quem libera é o pagamento aprovado, não a data da próxima cobrança', async () => {
+    mp.subscriptions = [
+      // Cobrança recusada: a data da próxima cobrança avança mesmo assim.
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        searchEmail: 'a@example.com',
+        nextPaymentDate: '2027-03-01T10:00:00.000-04:00',
+        payments: [{ id: 1, status: 'rejected' }],
+      },
+      { id: 'b', planId: PLAN, status: 'authorized', searchEmail: 'b@example.com', payments: [{ id: 2, status: 'approved' }] },
+    ];
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing.subscriptions).toEqual([
+      { id: 'b', planId: PLAN, payerEmail: 'b@example.com', active: true, payments: [{ approvedAt: APPROVED, state: 'paid' }] },
+    ]);
+    expect(listing.active).toBe(2);
+    // A fatura recusada nem é consultada: uma nova tentativa gera outro pagamento.
+    expect(paymentChecks()).toEqual(['/v1/payments/2']);
+  });
+
+  it('consulta o pagamento em vez de confiar na situação que a fatura mostra', async () => {
+    mp.subscriptions = [
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        searchEmail: 'a@example.com',
+        // A fatura ainda diz "approved"; o pagamento já foi devolvido.
+        payments: [{ id: 1, status: 'refunded', invoiceStatus: 'approved', approvedAt: '2026-11-10T10:00:00.000-04:00' }],
+      },
+      {
+        id: 'b',
+        planId: PLAN,
+        status: 'authorized',
+        searchEmail: 'b@example.com',
+        // A fatura ainda diz "in_process"; o pagamento já foi aprovado.
+        payments: [{ id: 2, status: 'approved', invoiceStatus: 'in_process' }],
+      },
+    ];
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing.subscriptions.map((s) => s.payments)).toEqual([
+      [{ approvedAt: APPROVED, state: 'reversed' }],
+      [{ approvedAt: APPROVED, state: 'paid' }],
+    ]);
+  });
+
+  it('para no primeiro pagamento que continua valendo, do mais novo para o mais antigo', async () => {
+    mp.subscriptions = [
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        searchEmail: 'a@example.com',
+        payments: [
+          { id: 10, status: 'approved', invoiceDate: '2026-11-07T10:00:00.000-04:00', approvedAt: '2026-11-07T10:05:00.000-04:00' },
+          { id: 30, status: 'approved', invoiceDate: '2026-12-07T08:00:00.000-04:00', approvedAt: '2026-12-07T08:05:00.000-04:00' },
+        ],
+      },
+    ];
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing.subscriptions[0]?.payments).toEqual([{ approvedAt: '2026-12-07T12:05:00.000Z', state: 'paid' }]);
+    expect(paymentChecks()).toEqual(['/v1/payments/30']);
+  });
+
+  it('estorno do pagamento mais novo: segue até achar um que ainda vale', async () => {
+    mp.subscriptions = [
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        searchEmail: 'a@example.com',
+        payments: [
+          { id: 10, status: 'approved', invoiceDate: '2026-11-20T10:00:00.000Z', approvedAt: '2026-11-20T10:00:00.000Z' },
+          { id: 30, status: 'charged_back', invoiceDate: '2026-12-01T10:00:00.000Z', approvedAt: '2026-12-01T10:00:00.000Z' },
+          { id: 20, status: 'in_process', invoiceDate: '2026-11-25T10:00:00.000Z' },
+        ],
+      },
+    ];
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing.subscriptions[0]?.payments).toEqual([
+      { approvedAt: '2026-12-01T10:00:00.000Z', state: 'reversed' },
+      { approvedAt: '2026-11-20T10:00:00.000Z', state: 'paid' },
+    ]);
+    expect(paymentChecks()).toEqual(['/v1/payments/30', '/v1/payments/20', '/v1/payments/10']);
+  });
+
+  it('pagamento em disputa continua valendo; pendente, autorizado ou sem data de aprovação não contam', async () => {
+    mp.subscriptions = [
+      { id: 'a', planId: PLAN, status: 'authorized', searchEmail: 'a@example.com', payments: [{ id: 1, status: 'in_mediation', approvedAt: APPROVED }] },
+      { id: 'b', planId: PLAN, status: 'authorized', searchEmail: 'b@example.com', payments: [{ id: 2, status: 'pending' }] },
+      { id: 'c', planId: PLAN, status: 'authorized', searchEmail: 'c@example.com', payments: [{ id: 3, status: 'authorized', approvedAt: APPROVED }] },
+      { id: 'd', planId: PLAN, status: 'authorized', searchEmail: 'd@example.com', payments: [{ id: 4, status: 'approved', approvedAt: null }] },
+      { id: 'e', planId: PLAN, status: 'authorized', searchEmail: 'e@example.com', payments: [{ id: 5, status: 'cancelled' }] },
+    ];
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing.subscriptions.map((s) => [s.id, s.payments])).toEqual([['a', [{ approvedAt: APPROVED, state: 'paid' }]]]);
+    expect(listing.active).toBe(5);
+  });
+
+  it('fatura antiga nem é consultada; pagamento aprovado antes do período encerra a busca', async () => {
+    mp.subscriptions = [
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        searchEmail: 'a@example.com',
+        payments: [{ id: 1, status: 'approved', invoiceDate: '2026-09-10T10:00:00.000Z', approvedAt: '2026-09-10T10:00:00.000Z' }],
+      },
+      {
+        id: 'b',
+        planId: PLAN,
+        status: 'authorized',
+        searchEmail: 'b@example.com',
+        // Faturas sem data: só o pagamento diz que são antigas.
+        payments: [
+          { id: 8, status: 'approved', approvedAt: '2026-08-10T10:00:00.000Z' },
+          { id: 9, status: 'approved', approvedAt: '2026-10-10T10:00:00.000Z' },
+        ],
+      },
+    ];
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing.subscriptions).toEqual([]);
+    expect(paymentChecks()).toEqual(['/v1/payments/9']);
+  });
+
+  it('sem data na fatura, o pagamento de ID maior é o mais novo', async () => {
+    mp.subscriptions = [
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        searchEmail: 'a@example.com',
+        payments: [
+          { id: 99, status: 'approved', approvedAt: '2026-11-08T10:00:00.000Z' },
+          { id: 100, status: 'approved', approvedAt: '2026-12-06T10:00:00.000Z' },
+          { id: 7, status: 'approved', approvedAt: '2026-11-05T10:00:00.000Z' },
+        ],
+      },
+    ];
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing.subscriptions[0]?.payments).toEqual([{ approvedAt: '2026-12-06T10:00:00.000Z', state: 'paid' }]);
+    expect(paymentChecks()).toEqual(['/v1/payments/100']);
+  });
+
+  it('limita as consultas de pagamento por assinatura', async () => {
+    mp.subscriptions = [
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        searchEmail: 'a@example.com',
+        payments: Array.from({ length: 12 }, (_, index) => ({ id: 500 + index, status: 'in_process' })),
+      },
+    ];
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing.subscriptions).toEqual([]);
+    expect(paymentChecks()).toHaveLength(8);
+    // As mais novas primeiro.
+    expect(paymentChecks()[0]).toBe('/v1/payments/511');
+  });
+
+  it('percorre todas as páginas de faturas', async () => {
+    mp.maxPageSize = 2;
+    mp.subscriptions = [
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        searchEmail: 'a@example.com',
+        payments: [
+          { id: 1, status: 'rejected' },
+          { id: 2, status: 'rejected' },
+          { id: 3, status: 'approved' },
+        ],
+      },
+    ];
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing.subscriptions).toHaveLength(1);
+    expect(mp.calls.filter((c) => c.startsWith('/authorized_payments/search'))).toHaveLength(2);
+  });
+
+  it('ignora faturas malformadas', async () => {
+    mp.subscriptions = [{ id: 'a', planId: PLAN, status: 'authorized', searchEmail: 'a@example.com' }];
+    mp.failure = (path) =>
+      path === '/authorized_payments/search'
+        ? {
+            body: {
+              results: [
+                null,
+                { id: 1, payment: null },
+                { id: 2, payment: { id: 'abc', status: 'approved' } },
+                { id: 3, payment: { status: 'approved' } },
+                { payment: { id: 5, status: 'approved' } },
+              ],
+            },
+          }
+        : null;
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing).toEqual({ subscriptions: [], active: 1, fromSummary: 0 });
+    expect(paymentChecks()).toEqual([]);
+  });
+});
+
+describe('resumo da assinatura (rede de segurança)', () => {
+  const charged = (date: string, extra: Record<string, unknown> = {}) => ({
+    charged_quantity: 1,
+    last_charged_date: date,
+    semaphore: 'green',
+    ...extra,
+  });
+
+  it('sem pagamento aprovado nas faturas, vale a última cobrança do resumo', async () => {
+    mp.subscriptions = [
+      { id: 'a', planId: PLAN, status: 'authorized', searchEmail: 'a@example.com', summarized: charged('2026-11-20T10:00:00.000-04:00') },
+    ];
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing).toEqual({
+      subscriptions: [
+        {
+          id: 'a',
+          planId: PLAN,
+          payerEmail: 'a@example.com',
+          active: true,
+          payments: [{ approvedAt: '2026-11-20T14:00:00.000Z', state: 'paid' }],
+        },
+      ],
+      active: 1,
+      fromSummary: 1,
+    });
+  });
+
+  it('o resumo não vale com farol de problema, sem cobrança, com cobrança antiga ou malformado', async () => {
+    const recent = '2026-11-20T10:00:00.000-04:00';
+    mp.subscriptions = [
+      { id: 'a', planId: PLAN, status: 'authorized', searchEmail: 'a@example.com', summarized: charged(recent, { semaphore: 'yellow' }) },
+      { id: 'b', planId: PLAN, status: 'authorized', searchEmail: 'b@example.com', summarized: charged(recent, { semaphore: 'red' }) },
+      { id: 'c', planId: PLAN, status: 'authorized', searchEmail: 'c@example.com', summarized: charged(recent, { charged_quantity: 0 }) },
+      { id: 'd', planId: PLAN, status: 'authorized', searchEmail: 'd@example.com', summarized: charged(recent, { charged_quantity: null }) },
+      { id: 'e', planId: PLAN, status: 'authorized', searchEmail: 'e@example.com', summarized: charged('2026-09-20T10:00:00.000-04:00') },
+      { id: 'f', planId: PLAN, status: 'authorized', searchEmail: 'f@example.com', summarized: charged('em breve') },
+      { id: 'g', planId: PLAN, status: 'authorized', searchEmail: 'g@example.com', summarized: { semaphore: 'green' } },
+    ];
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing).toEqual({ subscriptions: [], active: 7, fromSummary: 0 });
+  });
+
+  it('quando as faturas mostram o estorno, o resumo não é usado', async () => {
+    mp.subscriptions = [
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        searchEmail: 'a@example.com',
+        summarized: charged('2026-11-10T10:00:00.000-04:00'),
+        payments: [{ id: 1, status: 'refunded', approvedAt: '2026-11-10T10:00:00.000-04:00' }],
+      },
+    ];
+
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(listing.subscriptions[0]?.payments).toEqual([{ approvedAt: APPROVED, state: 'reversed' }]);
+    expect(listing.fromSummary).toBe(0);
+  });
+
+  it('busca de faturas recusada de vez ou em formato desconhecido recorre ao resumo', async () => {
+    const failures = [{ status: 400 }, { status: 404 }, { body: { paging: {} } }, { body: ['lista', 'solta'] }];
+    for (const failure of failures) {
+      mp = new FakeMercadoPago();
+      mp.subscriptions = [
+        {
+          id: 'a',
+          planId: PLAN,
+          status: 'authorized',
+          searchEmail: 'a@example.com',
+          summarized: charged('2026-11-20T10:00:00.000-04:00'),
+          payments: [{ id: 1, status: 'approved' }],
+        },
+      ];
+      mp.failure = (path) => (path === '/authorized_payments/search' ? failure : null);
+
+      const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
+
+      expect(listing.fromSummary).toBe(1);
+      expect(listing.subscriptions[0]?.payments).toEqual([{ approvedAt: '2026-11-20T14:00:00.000Z', state: 'paid' }]);
+    }
+  });
+
+  it('erro temporário, de rede ou de credencial nas faturas aborta em vez de recorrer ao resumo', async () => {
+    for (const failure of [{ status: 500 }, { status: 429 }, { status: 401 }, 'network'] as const) {
+      mp = new FakeMercadoPago();
+      mp.subscriptions = [
+        { id: 'a', planId: PLAN, status: 'authorized', searchEmail: 'a@example.com', summarized: charged('2026-11-20T10:00:00.000-04:00') },
+      ];
+      mp.failure = (path) => (path === '/authorized_payments/search' ? failure : null);
+
+      await expect(provider({ retries: 0 }).listPaidSubscriptions(PLAN, SINCE)).rejects.toBeInstanceOf(ProviderError);
+    }
   });
 });
 
 describe('e-mail do pagador (em cascata)', () => {
   it('usa o e-mail do item da busca quando ele vem', async () => {
-    mp.subscriptions = [{ id: 'a', planId: PLAN, status: 'authorized', searchEmail: ' Cliente@Example.COM ' }];
+    mp.subscriptions = [
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        searchEmail: ' Cliente@Example.COM ',
+        detailEmail: 'detalhe@example.com',
+        payments: [{ id: 1, status: 'approved', email: 'pagador@example.com' }],
+      },
+    ];
 
-    const listing = await provider().listActiveSubscriptions(PLAN);
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
 
     expect(listing.subscriptions[0]?.payerEmail).toBe('cliente@example.com');
-    expect(mp.calls).toHaveLength(1);
+    expect(mp.calls).not.toContain('/preapproval/a');
   });
 
-  it('busca no detalhe da assinatura quando a busca não traz o e-mail', async () => {
-    mp.subscriptions = [{ id: 'a b', planId: PLAN, status: 'authorized', detailEmail: 'detalhe@example.com' }];
+  it('sem e-mail na busca, usa o do pagador do pagamento, sem consulta extra', async () => {
+    mp.subscriptions = [
+      {
+        id: 'a',
+        planId: PLAN,
+        status: 'authorized',
+        detailEmail: 'detalhe@example.com',
+        payments: [{ id: 1, status: 'approved', email: 'Pagador@Example.com' }],
+      },
+    ];
 
-    const listing = await provider().listActiveSubscriptions(PLAN);
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
 
-    expect(listing.subscriptions[0]?.payerEmail).toBe('detalhe@example.com');
-    expect(mp.calls[1]).toBe('/preapproval/a%20b');
+    expect(listing.subscriptions[0]?.payerEmail).toBe('pagador@example.com');
+    expect(mp.calls).toHaveLength(3);
   });
 
-  it('por último, usa o pagador de um pagamento aprovado da assinatura', async () => {
+  it('o e-mail pode vir de um pagamento consultado que não foi o aprovado', async () => {
     mp.subscriptions = [
       {
         id: 'a',
         planId: PLAN,
         status: 'authorized',
         payments: [
-          { id: 111, status: 'rejected', email: 'recusado@example.com' },
-          { id: 222, status: 'approved' },
-          { id: 333, status: 'approved', email: 'pagador@example.com' },
+          { id: 1, status: 'approved' },
+          { id: 2, status: 'in_process', email: 'pagador@example.com' },
         ],
       },
     ];
 
-    const listing = await provider().listActiveSubscriptions(PLAN);
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
 
     expect(listing.subscriptions[0]?.payerEmail).toBe('pagador@example.com');
-    expect(mp.calls.slice(1)).toEqual([
-      '/preapproval/a',
-      '/authorized_payments/search?preapproval_id=a',
-      '/v1/payments/222',
-      '/v1/payments/333',
-    ]);
   });
 
-  it('sem e-mail em lugar nenhum, a assinatura fica como incompleta', async () => {
+  it('por último, busca no detalhe da assinatura', async () => {
     mp.subscriptions = [
-      { id: 'a', planId: PLAN, status: 'authorized' },
-      { id: 'b', planId: PLAN, status: 'authorized', detailEmail: 'não é e-mail' },
-      { id: 'c', planId: PLAN, status: 'authorized', payments: [{ id: 5, status: 'pending', email: 'x@example.com' }] },
+      { id: 'a b', planId: PLAN, status: 'authorized', detailEmail: 'detalhe@example.com', payments: [{ id: 1, status: 'approved' }] },
     ];
 
-    const listing = await provider().listActiveSubscriptions(PLAN);
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
 
-    expect(listing).toEqual({ subscriptions: [], incomplete: 3 });
+    expect(listing.subscriptions[0]?.payerEmail).toBe('detalhe@example.com');
+    expect(mp.calls.at(-1)).toBe('/preapproval/a%20b');
   });
 
-  it('ignora faturas malformadas', async () => {
-    mp.subscriptions = [{ id: 'a', planId: PLAN, status: 'authorized' }];
-    mp.failure = (path) =>
-      path === '/authorized_payments/search'
-        ? {
-            body: {
-              results: [null, { payment: null }, { payment: { id: 'abc', status: 'approved' } }, { payment: { status: 'approved' } }],
-            },
-          }
-        : null;
+  it('sem e-mail em lugar nenhum, a assinatura vem sem e-mail para o sync contar', async () => {
+    mp.subscriptions = [
+      { id: 'a', planId: PLAN, status: 'authorized', payments: [{ id: 1, status: 'approved' }] },
+      { id: 'b', planId: PLAN, status: 'authorized', detailEmail: 'não é e-mail', payments: [{ id: 2, status: 'approved', email: 'XXXXXXXXXXX' }] },
+    ];
 
-    const listing = await provider().listActiveSubscriptions(PLAN);
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
 
-    expect(listing.incomplete).toBe(1);
-    expect(mp.calls.some((c) => c.startsWith('/v1/payments'))).toBe(false);
+    expect(listing.subscriptions.map((s) => s.payerEmail)).toEqual(['', '']);
   });
 
-  it('resposta de faturas sem a lista results conta como sem e-mail', async () => {
-    mp.subscriptions = [{ id: 'a', planId: PLAN, status: 'authorized' }];
-    mp.failure = (path) => (path === '/authorized_payments/search' ? { body: { paging: {} } } : null);
+  it('assinatura sem pagamento não gasta consulta de e-mail', async () => {
+    mp.subscriptions = [{ id: 'a', planId: PLAN, status: 'authorized', detailEmail: 'detalhe@example.com' }];
 
-    expect((await provider().listActiveSubscriptions(PLAN)).incomplete).toBe(1);
+    await provider().listPaidSubscriptions(PLAN, SINCE);
+
+    expect(mp.calls).not.toContain('/preapproval/a');
   });
 });
 
@@ -244,20 +593,20 @@ describe('erros e novas tentativas', () => {
   it('tenta de novo em erro temporário (500, 429 ou rede) e segue', async () => {
     mp.subscriptions = many(1);
     const failures = [{ status: 500 }, { status: 429 }] as const;
-    mp.failure = (_path, attempt) => failures[attempt] ?? null;
+    mp.failure = (path, attempt) => (path === '/preapproval/search' ? (failures[attempt] ?? null) : null);
 
-    const listing = await provider().listActiveSubscriptions(PLAN);
+    const listing = await provider().listPaidSubscriptions(PLAN, SINCE);
 
     expect(listing.subscriptions).toHaveLength(1);
-    expect(mp.calls).toHaveLength(3);
+    expect(searches()).toHaveLength(3);
     expect(slept).toEqual([500, 1000]);
   });
 
   it('recupera de uma falha de rede passageira', async () => {
     mp.subscriptions = many(1);
-    mp.failure = (_path, attempt) => (attempt === 0 ? 'network' : null);
+    mp.failure = (path, attempt) => (path.startsWith('/v1/payments/') && attempt === 0 ? 'network' : null);
 
-    expect((await provider().listActiveSubscriptions(PLAN)).subscriptions).toHaveLength(1);
+    expect((await provider().listPaidSubscriptions(PLAN, SINCE)).subscriptions).toHaveLength(1);
     expect(slept).toEqual([500]);
   });
 
@@ -265,11 +614,12 @@ describe('erros e novas tentativas', () => {
     mp.failure = () => ({ status: 503 });
 
     const error = await provider({ retries: 1 })
-      .listActiveSubscriptions(PLAN)
+      .listPaidSubscriptions(PLAN, SINCE)
       .catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(ProviderError);
-    expect((error as Error).message).toBe('Mercado Pago: HTTP 503 em /preapproval/search.');
+    expect((error as ProviderError).message).toBe('Mercado Pago: HTTP 503 em /preapproval/search.');
+    expect((error as ProviderError).status).toBe(503);
     expect(mp.calls).toHaveLength(2);
   });
 
@@ -277,28 +627,62 @@ describe('erros e novas tentativas', () => {
     mp.failure = () => 'network';
 
     const error = await provider({ retries: 0 })
-      .listActiveSubscriptions(PLAN)
+      .listPaidSubscriptions(PLAN, SINCE)
       .catch((e: unknown) => e);
 
-    expect((error as Error).message).toBe('Mercado Pago: falha de rede em /preapproval/search.');
+    expect((error as ProviderError).message).toBe('Mercado Pago: falha de rede em /preapproval/search.');
+    expect((error as ProviderError).status).toBeUndefined();
   });
 
-  it('erro definitivo (400, 401, 404) não é repetido', async () => {
+  it('erro definitivo (400, 401, 404) na busca de assinaturas não é repetido nem contornado', async () => {
     for (const status of [400, 401, 404]) {
       mp = new FakeMercadoPago();
       mp.failure = () => ({ status });
-      await expect(provider().listActiveSubscriptions(PLAN)).rejects.toThrow(`HTTP ${status}`);
+      await expect(provider().listPaidSubscriptions(PLAN, SINCE)).rejects.toThrow(`HTTP ${status}`);
       expect(mp.calls).toHaveLength(1);
     }
   });
 
+  it('falha ao consultar um pagamento aborta a listagem inteira', async () => {
+    mp.subscriptions = many(2);
+    mp.failure = (path) => (path === '/v1/payments/1001' ? { status: 500 } : null);
+
+    await expect(provider({ retries: 0 }).listPaidSubscriptions(PLAN, SINCE)).rejects.toThrow('HTTP 500 em /v1/payments/…');
+  });
+
+  it('a mensagem de erro não leva o número da assinatura nem o do pagamento do cliente', async () => {
+    // O log do Actions é público.
+    const messageOf = async (failing: (path: string) => boolean): Promise<string> => {
+      mp = new FakeMercadoPago();
+      // Sem e-mail na busca nem no pagamento: a consulta vai até o detalhe da assinatura.
+      mp.subscriptions = [
+        { id: 'sub-cliente-77', planId: PLAN, status: 'authorized', payments: [{ id: 987654321, status: 'approved' }] },
+      ];
+      mp.failure = (path) => (failing(path) ? { status: 500 } : null);
+      return provider({ retries: 0 })
+        .listPaidSubscriptions(PLAN, SINCE)
+        .then(
+          () => 'sem erro',
+          (error: unknown) => (error as Error).message,
+        );
+    };
+
+    expect(await messageOf((path) => path.startsWith('/v1/payments/'))).toBe('Mercado Pago: HTTP 500 em /v1/payments/….');
+    expect(await messageOf((path) => path === '/preapproval/sub-cliente-77')).toBe('Mercado Pago: HTTP 500 em /preapproval/….');
+    // A busca e os planos não identificam cliente: continuam aparecendo por inteiro.
+    expect(await messageOf((path) => path === '/preapproval/search')).toBe('Mercado Pago: HTTP 500 em /preapproval/search.');
+    expect(await messageOf((path) => path === '/authorized_payments/search')).toBe(
+      'Mercado Pago: HTTP 500 em /authorized_payments/search.',
+    );
+  });
+
   it('recusa resposta que não é objeto ou que vem sem a lista results', async () => {
     mp.failure = () => ({ body: ['lista', 'solta'] });
-    await expect(provider().listActiveSubscriptions(PLAN)).rejects.toThrow('resposta inesperada');
+    await expect(provider().listPaidSubscriptions(PLAN, SINCE)).rejects.toThrow('resposta inesperada');
 
     mp = new FakeMercadoPago();
     mp.failure = () => ({ body: { paging: { total: 0 } } });
-    await expect(provider().listActiveSubscriptions(PLAN)).rejects.toThrow('"results"');
+    await expect(provider().listPaidSubscriptions(PLAN, SINCE)).rejects.toThrow('"results"');
   });
 
   it('exige o token de acesso', () => {
@@ -323,7 +707,7 @@ describe('erros e novas tentativas', () => {
       const timers = globalThis.setTimeout;
       globalThis.setTimeout = ((fn: () => void) => timers(fn, 0)) as unknown as typeof setTimeout;
       try {
-        expect(await real.listActiveSubscriptions(PLAN)).toEqual({ subscriptions: [], incomplete: 0 });
+        expect(await real.listPaidSubscriptions(PLAN, SINCE)).toEqual({ subscriptions: [], active: 0, fromSummary: 0 });
       } finally {
         globalThis.setTimeout = timers;
       }

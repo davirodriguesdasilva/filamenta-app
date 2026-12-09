@@ -1,7 +1,8 @@
 name: Licenças
 
-# Confere a chave das licenças (license-cli check-key), consulta as assinaturas no Mercado
-# Pago e emite ou renova as licenças (license-cli sync). Na execução manual, também cria os
+# Confere a chave das licenças (license-cli check-key), consulta as assinaturas e os pagamentos
+# no Mercado Pago e emite, renova ou revoga as licenças (license-cli sync): só pagamento aprovado
+# libera licença, e pagamento devolvido ou contestado encerra. Na execução manual, também cria os
 # planos padrão (license-cli plans-create), deixa os planos só com os meios de pagamento dos
 # termos (license-cli plans-payments) e cadastra ou encerra afiliados (license-cli
 # affiliate-add / affiliate-end) antes do sync.
@@ -184,6 +185,8 @@ jobs:
 
       # Falha segura: se o Mercado Pago responder com erro, o comando termina com erro antes
       # de gravar qualquer arquivo, e os passos de commit abaixo não rodam.
+      # A saída só tem contagens (nunca e-mails) e vai também para o resumo da execução, que é
+      # onde se acompanha a primeira assinatura de verdade (README, "O que olhar em cada execução").
       - name: Sincronizar com o Mercado Pago
         if: steps.secrets.outputs.ready == 'true'
         working-directory: license-cli
@@ -192,12 +195,21 @@ jobs:
           MP_ACCESS_TOKEN: ${{ secrets.MP_ACCESS_TOKEN }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if [ "$DRY_RUN" = "true" ]; then
-            node dist/cli.js sync --dry-run
-          else
-            node dist/cli.js sync
-          fi
+          if [ "$DRY_RUN" = "true" ]; then args=(--dry-run); else args=(); fi
+          out="$RUNNER_TEMP/sync.txt"
+          status=0
+          node dist/cli.js sync "${args[@]}" > "$out" || status=$?
+          cat "$out"
+          {
+            echo '### Licenças'
+            echo '```'
+            grep -v '^::' "$out" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
+      # "git add" de uma pasta inclui os arquivos apagados: a licença revogada por estorno sai
+      # do repositório e, com a publicação, do Pages.
       - name: Gravar as mudanças (só quando houver)
         id: commit
         if: steps.secrets.outputs.ready == 'true'
