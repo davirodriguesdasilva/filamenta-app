@@ -12,7 +12,8 @@ Este repositório é a parte pública do projeto. O código do app fica em outro
 | `licenses/` | Um arquivo `<hash>.json` por assinante e o `revoked.json`. Publicada em `/licenses/`, é o que o app consulta. |
 | `license-cli/` | Ferramenta de linha de comando que emite, confere, publica, revoga e sincroniza licenças. |
 | `config/` | Cópia da configuração pública do app (planos, IDs dos planos no Mercado Pago, chave **pública** das licenças). |
-| `.github/workflows/` | `licenses.yml` (sincronização a cada 2 horas), `pages.yml` (publicação) e `ci.yml` (testes). |
+| `.github/workflows/` | `licenses.yml` (sincronização das licenças), `pages.yml` (publicação) e `ci.yml` (testes). |
+| `scripts/` | `disparo-licencas.gs`, que inicia a sincronização a cada 30 minutos pelo Google Apps Script, e `serve-site.mjs`, para ver o site no computador. |
 | Releases | Instaladores e arquivos de atualização automática, publicados pelo repositório do app. |
 
 ## Como as licenças funcionam
@@ -134,7 +135,7 @@ Em _Settings → Pages_, escolha **GitHub Actions** como origem. O `pages.yml` p
 
 ## Rotina automática
 
-O workflow **Licenças** roda a cada 2 horas e também pode ser iniciado à mão (_Actions → Licenças → Run workflow_, com a opção de simular). A cada execução, ele confere se `LICENSE_PRIVATE_KEY` forma par com a chave pública do app (`check-key`) e, em seguida, o `sync`:
+O workflow **Licenças** é iniciado a cada 30 minutos pelo script [`scripts/disparo-licencas.gs`](scripts/disparo-licencas.gs), no Google Apps Script ([configuração abaixo](#disparo-a-cada-30-minutos)). O agendamento do próprio GitHub, a cada 2 horas, fica de reserva: ele é só "melhor esforço", e em 07 e 08/12/2026 só 2 de 16 horários viraram execução. O workflow também pode ser iniciado à mão (_Actions → Licenças → Run workflow_, com a opção de simular). A cada execução, ele confere se `LICENSE_PRIVATE_KEY` forma par com a chave pública do app (`check-key`) e, em seguida, o `sync`:
 
 1. consulta as assinaturas de cada plano no Mercado Pago, percorrendo todas as páginas;
 2. considera ativas as que estão com status autorizado;
@@ -155,6 +156,18 @@ Regras que o código garante e os testes cobrem:
 Sem `LICENSE_PRIVATE_KEY`, o workflow termina com um aviso e não faz nada. Com ela e sem `MP_ACCESS_TOKEN`, só confere a chave e avisa que nada foi sincronizado. Se a execução encontrar zero assinaturas ativas, ela registra um aviso: pode ser verdade ou sinal de que a API mudou.
 
 O GitHub desliga workflows agendados de repositórios públicos depois de 60 dias sem atividade. O último passo do workflow reativa o próprio agendamento pela API a cada execução. Esse passo ainda não foi observado em um período longo sem commits: se um dia o agendamento aparecer desligado em _Actions_, basta clicar em _Enable workflow_.
+
+### Disparo a cada 30 minutos
+
+O agendamento do GitHub atrasa e descarta execuções sem aviso ([documentação](https://docs.github.com/pt/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)). Para a licença de quem assina sair em até uns 40 minutos, um script no Google Apps Script chama a API do GitHub a cada 30 minutos e inicia o workflow. Configuração, feita uma vez pelo dono:
+
+1. **Token.** Abra [este link](https://github.com/settings/personal-access-tokens/new?name=Filamenta%20disparo%20das%20licen%C3%A7as&description=Inicia%20o%20workflow%20Licen%C3%A7as%20de%20filamenta-app%20a%20cada%2030%20minutos%2C%20pelo%20Google%20Apps%20Script&target_name=davirodriguesdasilva&expires_in=366&actions=write). Ele já preenche nome, descrição, validade de um ano e a permissão _Actions: Read and write_. Em **Repository access**, escolha **Only select repositories** e marque só `filamenta-app`; essa parte o link não preenche. Gere o token e copie, sem colar em chat nem em arquivo.
+2. **Projeto.** Na conta Google do atendimento, abra <https://script.google.com> e clique em **Novo projeto**. Dê o nome "Filamenta - disparo das licenças", troque todo o conteúdo de `Código.gs` pelo de [`scripts/disparo-licencas.gs`](scripts/disparo-licencas.gs) e salve.
+3. **Token no projeto.** Em **Configurações do projeto** (engrenagem), na parte **Propriedades do script**, adicione a propriedade `GITHUB_TOKEN` com o token e salve.
+4. **Primeira execução.** No editor, escolha a função `dispararLicencas` e clique em **Executar**. O Google pede autorização: **Revisar permissões**, escolha a conta, clique em **Avançado** e em **Acessar Filamenta - disparo das licenças (não seguro)**. O aviso aparece porque o script é seu e não passou pela verificação do Google. A única permissão pedida é conectar a um serviço externo, a API do GitHub. O registro de execução deve mostrar "Workflow Licenças disparado (HTTP 204)", e uma execução nova aparece em _Actions → Licenças_.
+5. **Gatilho.** Em **Acionadores** (relógio), clique em **Adicionar acionador**: função `dispararLicencas`, origem do evento **Baseado no tempo**, tipo **Contador de minutos**, intervalo **A cada 30 minutos** e notificação de falha **Notificar-me imediatamente**. Salve.
+
+O token só tem a permissão _Actions_ no `filamenta-app`. Ele consegue iniciar e cancelar workflows deste repositório, inclusive com as opções de planos e de afiliados, mas não lê os Secrets nem muda o código. Ele vence em um ano: antes disso, gere outro pelo mesmo link e troque a propriedade. Se o disparo falhar (token vencido ou revogado, GitHub fora do ar), o Google avisa por e-mail. Se suspeitar de vazamento, revogue o token em <https://github.com/settings/personal-access-tokens>.
 
 ## Afiliados
 
