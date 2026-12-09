@@ -492,6 +492,11 @@ section {
   margin-top: 16px;
 }
 
+/* Quadro que é destino de link: não fica escondido atrás do cabeçalho fixo. */
+.callout[id] {
+  scroll-margin-top: 88px;
+}
+
 .callout h3 {
   margin-bottom: 6px;
 }
