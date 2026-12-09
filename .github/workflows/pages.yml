@@ -31,7 +31,7 @@ jobs:
       cancel-in-progress: false
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy_retry.outputs.page_url }}
     steps:
       # "ref" pega a ponta do ramo, e não o commit que iniciou a execução: quando este
       # workflow é chamado pelo de licenças, o commit novo acabou de ser enviado.
@@ -48,9 +48,28 @@ jobs:
 
       - uses: actions/configure-pages@v6
 
+      # Um nome por tentativa: ao reexecutar uma falha (Re-run failed jobs), o artefato da
+      # tentativa anterior continua na execução, e o deploy-pages recusa dois com o mesmo nome.
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
+          name: github-pages-${{ github.run_attempt }}
 
+      # A listagem de artefatos às vezes ainda não mostra o que acabou de ser enviado
+      # ("Found 0 artifact(s)", na primeira publicação pelo workflow de licenças, em
+      # 08/12/2026). Em vez de deixar a licença nova sem publicar, espera e tenta mais uma vez.
       - id: deploy
         uses: actions/deploy-pages@v5
+        continue-on-error: true
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+
+      - name: Esperar antes de tentar de novo
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 30
+
+      - id: deploy_retry
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
