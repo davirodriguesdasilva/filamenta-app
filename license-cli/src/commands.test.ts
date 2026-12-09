@@ -12,6 +12,7 @@ import {
   maskEmail,
   parseArgs,
   plansCreate,
+  plansPayments,
   publish,
   revoke,
   standardPlanReference,
@@ -20,12 +21,13 @@ import {
   type CommandContext,
   type KeygenDeps,
 } from './commands.js';
-import { MemoryAffiliatesStore } from './affiliates.js';
+import { DEFAULT_AFFILIATES, MemoryAffiliatesStore } from './affiliates.js';
 import type { PlanSpec } from './config.js';
 import {
   ProviderError,
   type AffiliateProvider,
   type NewPlan,
+  type PlanPayments,
   type PaymentProvider,
   type PlanProvider,
   type PlanRecord,
@@ -485,7 +487,17 @@ describe('sync', () => {
 
 describe('ajuda', () => {
   it('lista todos os comandos', () => {
-    for (const command of ['keygen', 'issue', 'verify', 'publish', 'revoke', 'sync', 'check-key', 'plans-create']) {
+    for (const command of [
+      'keygen',
+      'issue',
+      'verify',
+      'publish',
+      'revoke',
+      'sync',
+      'check-key',
+      'plans-create',
+      'plans-payments',
+    ]) {
       expect(HELP).toContain(command);
     }
   });
@@ -641,6 +653,8 @@ describe('planos padrão', () => {
         const planId = `novo${created.length}`;
         return Promise.resolve({ planId, url: link(planId) });
       },
+      planPayments: () => Promise.reject(new Error('não usado')),
+      restrictPayments: () => Promise.reject(new Error('não usado')),
     };
     return { provider, created, listed: () => listed };
   }
@@ -739,5 +753,135 @@ describe('planos padrão', () => {
     await expect(plansCreate(context({ planProvider: provider }), {})).rejects.toThrow('HTTP 500');
     expect(created).toHaveLength(2);
     expect(output()).toContain('Planos criados antes da falha: novo1, novo2. Rode de novo');
+  });
+});
+
+describe('meios de pagamento dos planos', () => {
+  const TERMS = 'cartão de crédito e saldo do Mercado Pago';
+  const TWO: PlanBinding[] = [
+    { planId: 'plano-pro', plan: 'pro', cycle: 'monthly' },
+    { planId: 'plano-pro-anual', plan: 'pro', cycle: 'yearly' },
+  ];
+  /** Afiliado encerrado: o link dele continua funcionando, então o plano também é conferido. */
+  const withAffiliate = (): MemoryAffiliatesStore =>
+    new MemoryAffiliatesStore({
+      ...DEFAULT_AFFILIATES,
+      affiliates: [
+        {
+          code: 'JOAO',
+          since: '2026-12-01',
+          until: '2026-12-05',
+          links: {
+            pro: {
+              monthly: {
+                url: 'https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=copia-pro',
+                mpPlanId: 'copia-pro',
+              },
+            },
+          },
+        },
+      ],
+    });
+
+  type State = { status?: string; types?: string[]; methods?: string[] };
+  const LIMITED: State = { types: ['account_money', 'credit_card'] };
+
+  /** Mercado Pago em memória: guarda os meios de cada plano e o que foi limitado. */
+  function payments(states: Record<string, State>, options: { failOn?: string; ignore?: boolean } = {}) {
+    const limited: string[] = [];
+    const read = (planId: string): PlanPayments => {
+      const state = states[planId];
+      if (!state) throw new ProviderError(`Mercado Pago: HTTP 404 em /preapproval_plan/${planId}.`);
+      const paymentTypes = state.types ?? [];
+      const paymentMethods = state.methods ?? [];
+      const restricted = paymentMethods.length === 0 && paymentTypes.join() === LIMITED.types!.join();
+      return { planId, status: state.status ?? 'active', paymentTypes, paymentMethods, restricted };
+    };
+    const provider: PlanProvider = {
+      listPlans: () => Promise.reject(new Error('não usado')),
+      createPlan: () => Promise.reject(new Error('não usado')),
+      planPayments: (planId) => Promise.resolve().then(() => read(planId)),
+      restrictPayments: (planId) => {
+        if (planId === options.failOn) {
+          return Promise.reject(new ProviderError(`Mercado Pago: HTTP 400 em /preapproval_plan/${planId}.`));
+        }
+        limited.push(planId);
+        if (!options.ignore) states[planId] = { ...states[planId], ...LIMITED, methods: [] };
+        return Promise.resolve().then(() => read(planId));
+      },
+    };
+    return { provider, limited };
+  }
+
+  it('limita os planos padrão e os de afiliados que aceitam mais do que os termos', async () => {
+    const states: Record<string, State> = {
+      'plano-pro': {},
+      'plano-pro-anual': LIMITED,
+      'copia-pro': { types: ['credit_card', 'ticket'], methods: ['bolbradesco'] },
+    };
+    const { provider, limited } = payments(states);
+    const ctx = context({ bindings: TWO, affiliates: withAffiliate(), planProvider: provider });
+    const result = await plansPayments(ctx, {});
+
+    expect(limited).toEqual(['plano-pro', 'copia-pro']);
+    expect(result).toEqual([
+      { planId: 'plano-pro', outcome: 'limited' },
+      { planId: 'plano-pro-anual', outcome: 'ok' },
+      { planId: 'copia-pro', outcome: 'limited' },
+    ]);
+    expect(output()).toContain(`Pro mensal (plano-pro): limitado a ${TERMS} (antes aceitava todos os meios).`);
+    expect(output()).toContain(`Pro anual (plano-pro-anual): já aceita só ${TERMS}.`);
+    expect(output()).toContain(
+      `afiliado JOAO, Pro mensal (copia-pro): limitado a ${TERMS} (antes aceitava tipos credit_card, ticket; meios bolbradesco).`,
+    );
+    expect(output()).toContain('Planos conferidos: 3; já certos: 1; limitados agora: 2.');
+
+    // Rodar de novo não muda nada.
+    lines = [];
+    const again = await plansPayments(ctx, {});
+    expect(limited).toHaveLength(2);
+    expect(again.every((check) => check.outcome === 'ok')).toBe(true);
+    expect(output()).toContain('Planos conferidos: 3; já certos: 3; limitados agora: 0.');
+  });
+
+  it('na simulação só consulta e mostra o que mudaria', async () => {
+    const { provider, limited } = payments({ 'plano-pro': {}, 'plano-pro-anual': LIMITED });
+    const result = await plansPayments(context({ bindings: TWO, planProvider: provider }), { 'dry-run': true });
+
+    expect(limited).toEqual([]);
+    expect(result.map((check) => check.outcome)).toEqual(['pending', 'ok']);
+    expect(output()).toContain('Simulação (--dry-run): nenhum plano será alterado.');
+    expect(output()).toContain(`Pro mensal (plano-pro): seria limitado a ${TERMS} (hoje aceita todos os meios).`);
+    expect(output()).toContain('Planos conferidos: 2; já certos: 1; seriam limitados: 1.');
+  });
+
+  it('deixa como está o plano desativado e para se o Mercado Pago não aplicar a mudança', async () => {
+    const inactive = payments({ 'plano-pro': { status: 'canceled' }, 'plano-pro-anual': LIMITED });
+    const result = await plansPayments(context({ bindings: TWO, planProvider: inactive.provider }), {});
+    expect(inactive.limited).toEqual([]);
+    expect(result.map((check) => check.outcome)).toEqual(['inactive', 'ok']);
+    expect(output()).toContain('Pro mensal (plano-pro): desativado no Mercado Pago (canceled), fica como está.');
+    expect(output()).toContain('Planos conferidos: 2; já certos: 1; limitados agora: 0; desativados: 1.');
+
+    const ignored = payments({ 'plano-pro': {} }, { ignore: true });
+    await expect(plansPayments(context({ planProvider: ignored.provider }), {})).rejects.toThrow(
+      'O Mercado Pago aceitou a mudança do plano plano-pro, mas ele continua aceitando todos os meios.',
+    );
+  });
+
+  it('se falha no meio, lista os planos já limitados e pede para rodar de novo', async () => {
+    const { provider } = payments({ 'plano-pro': {}, 'plano-pro-anual': {}, 'copia-pro': {} }, { failOn: 'plano-pro-anual' });
+    await expect(
+      plansPayments(context({ bindings: TWO, affiliates: withAffiliate(), planProvider: provider }), {}),
+    ).rejects.toThrow('HTTP 400 em /preapproval_plan/plano-pro-anual');
+    expect(output()).toContain('Planos limitados antes da falha: plano-pro. Rode de novo');
+  });
+
+  it('recusa quando não há plano configurado ou falta o token', async () => {
+    const { provider } = payments({});
+    await expect(plansPayments(context({ bindings: [], planProvider: provider }), {})).rejects.toThrow(
+      'Nenhum plano com ID',
+    );
+    await expect(plansPayments(context({ env: {} }), {})).rejects.toThrow('MP_ACCESS_TOKEN');
   });
 });

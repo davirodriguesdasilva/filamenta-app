@@ -38,7 +38,8 @@ export interface FakeSubscription {
 /** Plano de assinatura, como o GET /preapproval_plan/{id} devolve. */
 export type FakePlan = Record<string, unknown>;
 
-type Failure = { status: number } | 'network' | { body: unknown };
+/** Falha simulada: status HTTP (com a mensagem do corpo, se quiser), erro de rede ou corpo estranho. */
+type Failure = { status: number; message?: unknown } | 'network' | { body: unknown };
 
 export class FakeMercadoPago {
   subscriptions: FakeSubscription[] = [];
@@ -60,6 +61,10 @@ export class FakeMercadoPago {
   plans: Record<string, FakePlan> = {};
   /** Corpo de cada POST /preapproval_plan recebido, com o ID dado ao plano novo. */
   readonly createdPlans: Array<{ id: string; body: Record<string, unknown> }> = [];
+  /** Corpo de cada PUT /preapproval_plan/{id} recebido. */
+  readonly updatedPlans: Array<{ id: string; body: Record<string, unknown> }> = [];
+  /** Simula uma API que responde 200 ao PUT de um plano sem mudar nada. */
+  ignorePlanUpdates = false;
   /** Link devolvido para um plano criado (para simular resposta estranha). */
   initPointFor = (id: string): string =>
     `https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=${id}`;
@@ -75,7 +80,7 @@ export class FakeMercadoPago {
     this.attempts.set(path, attempt + 1);
     const failure = this.failure?.(path, attempt) ?? null;
     if (failure === 'network') throw new Error(`connect ECONNRESET ${rawUrl}`);
-    if (failure && 'status' in failure) return respond(failure.status, { message: 'erro simulado' });
+    if (failure && 'status' in failure) return respond(failure.status, { message: failure.message ?? 'erro simulado' });
     if (failure && 'body' in failure) return respond(200, failure.body);
 
     if (init.headers['Authorization'] !== `Bearer ${TEST_ACCESS_TOKEN}`) {
@@ -87,6 +92,16 @@ export class FakeMercadoPago {
       const id = `2c9380840000plano${this.createdPlans.length + 1}`;
       this.createdPlans.push({ id, body });
       return respond(201, { id, init_point: this.initPointFor(id), ...body });
+    }
+    if (init.method === 'PUT') {
+      const target = /^\/preapproval_plan\/([^/]+)$/.exec(path);
+      const id = target ? decodeURIComponent(target[1]!) : '';
+      const found = this.plans[id];
+      if (!found) return respond(404, { message: 'not found' });
+      const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>;
+      this.updatedPlans.push({ id, body });
+      if (!this.ignorePlanUpdates) this.plans[id] = { ...found, ...body };
+      return respond(200, this.plans[id]);
     }
     if (path === '/preapproval/search') return respond(200, this.search(url));
     // Antes da rota do detalhe, que também casaria com "search".

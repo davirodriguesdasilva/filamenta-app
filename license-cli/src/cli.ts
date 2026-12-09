@@ -15,6 +15,7 @@ import {
   keygen,
   parseArgs,
   plansCreate,
+  plansPayments,
   publish,
   revoke,
   sync,
@@ -79,6 +80,9 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     case 'plans-create':
       await plansCreate(ctx, flags);
+      return 0;
+    case 'plans-payments':
+      await plansPayments(ctx, flags);
       return 0;
     default:
       throw new UsageError(`Comando desconhecido: ${command}. Use "help" para ver a lista.`);

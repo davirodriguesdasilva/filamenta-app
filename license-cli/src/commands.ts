@@ -25,7 +25,13 @@ import {
 } from './commissions.js';
 import type { PlanSpec } from './config.js';
 import { MercadoPagoProvider } from './mercadopago.js';
-import type { AffiliateProvider, PaymentProvider, PlanProvider } from './provider.js';
+import {
+  ProviderError,
+  type AffiliateProvider,
+  type PaymentProvider,
+  type PlanPayments,
+  type PlanProvider,
+} from './provider.js';
 import { ReadOnlyStore, type LicenseStore } from './store.js';
 import { runSync, type PlanBinding, type SyncReport } from './sync.js';
 import {
@@ -635,6 +641,97 @@ export async function plansCreate(ctx: CommandContext, flags: Flags): Promise<St
   return result;
 }
 
+/* ---------- meios de pagamento dos planos ---------- */
+
+/** Os meios de pagamento dos termos de uso, os únicos que os planos devem aceitar. */
+const TERMS_PAYMENTS = 'cartão de crédito e saldo do Mercado Pago';
+
+export interface PlanPaymentsCheck {
+  planId: string;
+  /**
+   * ok: já aceitava só os meios dos termos; limited: foi limitado agora; pending: seria
+   * limitado (simulação); inactive: desativado no provedor, fica como está.
+   */
+  outcome: 'ok' | 'limited' | 'pending' | 'inactive';
+}
+
+/** "todos os meios" ou o que o provedor informa, para o dono comparar com o painel. */
+function describePayments(payments: PlanPayments): string {
+  const parts: string[] = [];
+  if (payments.paymentTypes.length > 0) parts.push(`tipos ${payments.paymentTypes.join(', ')}`);
+  if (payments.paymentMethods.length > 0) parts.push(`meios ${payments.paymentMethods.join(', ')}`);
+  return parts.length > 0 ? parts.join('; ') : 'todos os meios';
+}
+
+/**
+ * Confere os meios de pagamento de cada plano, os padrão de config/plans.json e os dos
+ * afiliados (também os encerrados, porque o link deles continua funcionando), e deixa só com
+ * cartão de crédito e saldo os que aceitam mais do que isso, como dizem os termos de uso.
+ * Os planos criados pelo license-cli já nascem assim; este comando acerta os anteriores e os
+ * mudados no painel. Rodar de novo não muda o que já está certo.
+ */
+export async function plansPayments(ctx: CommandContext, flags: Flags): Promise<PlanPaymentsCheck[]> {
+  const dryRun = flags['dry-run'] === true;
+  const targets = [...ctx.bindings, ...affiliateBindings(ctx.affiliates.read())].filter(
+    (binding, index, all) => all.findIndex((other) => other.planId === binding.planId) === index,
+  );
+  if (targets.length === 0) {
+    throw new UsageError('Nenhum plano com ID em config/plans.json nem em config/affiliates.json.');
+  }
+  const provider = ctx.planProvider ?? mercadoPago(ctx);
+  const nameOf = (plan: LicensePlan): string => ctx.plans.find((spec) => spec.plan === plan)?.name ?? plan;
+  if (dryRun) ctx.out('Simulação (--dry-run): nenhum plano será alterado.');
+  ctx.out(`Meios de pagamento dos planos (os termos de uso aceitam ${TERMS_PAYMENTS}):`);
+
+  const result: PlanPaymentsCheck[] = [];
+  const limited: string[] = [];
+  try {
+    for (const target of targets) {
+      const owner = target.affiliate ? `afiliado ${target.affiliate}, ` : '';
+      const title = `${owner}${nameOf(target.plan)} ${CYCLE_NAME[target.cycle]} (${target.planId})`;
+      const current = await provider.planPayments(target.planId);
+      if (current.status !== '' && current.status !== 'active') {
+        result.push({ planId: target.planId, outcome: 'inactive' });
+        ctx.out(`  ${title}: desativado no Mercado Pago (${current.status}), fica como está.`);
+        continue;
+      }
+      if (current.restricted) {
+        result.push({ planId: target.planId, outcome: 'ok' });
+        ctx.out(`  ${title}: já aceita só ${TERMS_PAYMENTS}.`);
+        continue;
+      }
+      const before = describePayments(current);
+      if (dryRun) {
+        result.push({ planId: target.planId, outcome: 'pending' });
+        ctx.out(`  ${title}: seria limitado a ${TERMS_PAYMENTS} (hoje aceita ${before}).`);
+        continue;
+      }
+      const after = await provider.restrictPayments(target.planId);
+      if (!after.restricted) {
+        throw new ProviderError(
+          `O Mercado Pago aceitou a mudança do plano ${target.planId}, mas ele continua aceitando ${describePayments(after)}. Confira o link de assinatura dele.`,
+        );
+      }
+      limited.push(target.planId);
+      result.push({ planId: target.planId, outcome: 'limited' });
+      ctx.out(`  ${title}: limitado a ${TERMS_PAYMENTS} (antes aceitava ${before}).`);
+    }
+  } catch (error) {
+    if (limited.length > 0) {
+      ctx.out(`Planos limitados antes da falha: ${limited.join(', ')}. Rode de novo: os que já estão certos não mudam.`);
+    }
+    throw error;
+  }
+
+  const count = (outcome: PlanPaymentsCheck['outcome']): number =>
+    result.filter((check) => check.outcome === outcome).length;
+  const parts = [`Planos conferidos: ${result.length}`, `já certos: ${count('ok')}`];
+  parts.push(dryRun ? `seriam limitados: ${count('pending')}` : `limitados agora: ${count('limited')}`);
+  if (count('inactive') > 0) parts.push(`desativados: ${count('inactive')}`);
+  ctx.out(`${parts.join('; ')}.`);
+  return result;
+}
+
 /**
  * Relatório mensal de comissões (Markdown e CSV). Mostra quanto cada afiliado vendeu: rode só
  * no repositório privado, nunca num workflow do repositório público.
@@ -702,8 +799,11 @@ Comandos:
   plans-create [--dry-run]
           Cria no Mercado Pago os planos padrão (Pro e Farm, mensal e anual) que ainda não têm
           ID em config/plans.json e mostra os IDs e os links. Rodar de novo não duplica.
+  plans-payments [--dry-run]
+          Deixa os planos (padrão e de afiliados) só com cartão de crédito e saldo do Mercado
+          Pago, como dizem os termos de uso. Os que já estão assim não mudam.
 
 Variáveis de ambiente: LICENSE_PRIVATE_KEY (issue, publish, sync, check-key) e MP_ACCESS_TOKEN
-(sync, affiliate-add, commissions, plans-create).
+(sync, affiliate-add, commissions, plans-create, plans-payments).
 Os comandos que assinam recusam uma chave privada que não forme par com a chave pública do app.
 `;

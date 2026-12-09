@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { MercadoPagoProvider } from './mercadopago.js';
-import { ProviderError } from './provider.js';
+import { ProviderError, type PlanPayments } from './provider.js';
 import { FakeMercadoPago, TEST_ACCESS_TOKEN, type FakeSubscription } from './testing/fake-mercadopago.js';
 
 const PLAN = 'plano-pro-mensal';
 const OTHER_PLAN = 'plano-farm-mensal';
+/** payment_methods_allowed dos termos de uso: cartão de crédito e saldo, sem meios avulsos. */
+const TERMS_PAYMENTS = { payment_types: [{ id: 'account_money' }, { id: 'credit_card' }], payment_methods: [] };
 
 let mp: FakeMercadoPago;
 let slept: number[];
@@ -347,12 +349,13 @@ describe('afiliados: cópia de plano', () => {
       billing_day: null,
       free_trial: { frequency: 7, frequency_type: 'days' },
     },
-    payment_methods_allowed: { payment_types: [{ id: 'credit_card' }], payment_methods: [] },
+    // Modelo mudado no painel para aceitar boleto: a cópia não herda isso.
+    payment_methods_allowed: { payment_types: [{ id: 'credit_card' }, { id: 'ticket' }], payment_methods: [] },
     collector_id: 100200300,
     date_created: '2026-12-01T10:00:00.000-04:00',
   };
 
-  it('copia só os campos de configuração do modelo e devolve o link do plano novo', async () => {
+  it('copia só os campos de configuração do modelo, com os meios de pagamento dos termos', async () => {
     mp.plans['plano-modelo'] = TEMPLATE;
     const copy = await provider().copyPlan('plano-modelo', 'afiliado:JOAO');
 
@@ -371,7 +374,7 @@ describe('afiliados: cópia de plano', () => {
       },
       back_url: 'https://davirodriguesdasilva.github.io/filamenta-app/',
       external_reference: 'afiliado:JOAO',
-      payment_methods_allowed: { payment_types: [{ id: 'credit_card' }], payment_methods: [] },
+      payment_methods_allowed: TERMS_PAYMENTS,
     });
     expect(mp.authHeaders.every((h) => h === `Bearer ${TEST_ACCESS_TOKEN}`)).toBe(true);
   });
@@ -536,13 +539,14 @@ describe('planos padrão', () => {
     expect(searches.every((c) => !c.includes('status'))).toBe(true);
   });
 
-  it('cria o plano em reais, sem período grátis nem dia fixo de cobrança, e devolve o link', async () => {
+  it('cria o plano em reais, só com cartão de crédito e saldo, sem período grátis nem dia fixo', async () => {
     const plan = await provider().createPlan(NEW_PLAN);
 
     expect(plan).toEqual({ planId: '2c9380840000plano1', url: link('2c9380840000plano1') });
     expect(mp.createdPlans[0]!.body).toEqual({
       reason: 'Filamenta Pro anual',
       auto_recurring: recurring(12, 'months', 179),
+      payment_methods_allowed: TERMS_PAYMENTS,
       back_url: 'https://davirodriguesdasilva.github.io/filamenta-app/obrigado.html',
       external_reference: 'filamenta:pro:yearly:17900',
     });
@@ -566,5 +570,88 @@ describe('planos padrão', () => {
     await expect(provider().createPlan(NEW_PLAN)).rejects.toThrow('HTTP 500 em /preapproval_plan');
     expect(mp.calls.filter((c) => c === '/preapproval_plan')).toHaveLength(2);
     expect(slept).toEqual([]);
+  });
+});
+
+describe('meios de pagamento dos planos', () => {
+  const plan = (allowed?: unknown, status = 'active') => ({
+    id: 'p1',
+    status,
+    ...(allowed === undefined ? {} : { payment_methods_allowed: allowed }),
+  });
+  const ids = (...list: unknown[]) => list.map((id) => (typeof id === 'string' ? { id } : id));
+
+  it('lê os meios do plano e só considera limitado quem aceita cartão de crédito e saldo', async () => {
+    const cases: Array<[unknown, Partial<PlanPayments>]> = [
+      [undefined, { paymentTypes: [], paymentMethods: [], restricted: false }],
+      // Formato do exemplo da documentação para plano sem limite.
+      [{ payment_types: [{}], payment_methods: [{}] }, { paymentTypes: [], paymentMethods: [], restricted: false }],
+      [{ payment_types: ids('credit_card', 'account_money') }, { paymentTypes: ['account_money', 'credit_card'], restricted: true }],
+      [{ payment_types: ids('credit_card') }, { paymentTypes: ['credit_card'], restricted: false }],
+      [{ payment_types: ids('credit_card', 'account_money', 'ticket') }, { restricted: false }],
+      [
+        { payment_types: ids('credit_card', 'account_money'), payment_methods: ids('bolbradesco') },
+        { paymentMethods: ['bolbradesco'], restricted: false },
+      ],
+      // Vazios, repetidos e itens estranhos não contam.
+      [
+        { payment_types: ids('credit_card', 'credit_card', '', {}, 'account_money', 7), payment_methods: 'pix' },
+        { paymentTypes: ['account_money', 'credit_card'], paymentMethods: [], restricted: true },
+      ],
+    ];
+    for (const [allowed, expected] of cases) {
+      mp.plans['p1'] = plan(allowed);
+      expect(await provider().planPayments('p1')).toMatchObject({ planId: 'p1', status: 'active', ...expected });
+    }
+    mp.plans['p1'] = plan(undefined, 'canceled');
+    expect((await provider().planPayments('p1')).status).toBe('canceled');
+    await expect(provider().planPayments('nao-existe')).rejects.toThrow('HTTP 404 em /preapproval_plan/nao-existe');
+  });
+
+  it('limita com PUT e confere o resultado numa consulta nova', async () => {
+    mp.plans['p1'] = plan({ payment_types: [{}], payment_methods: [{}] });
+    const after = await provider().restrictPayments('p1');
+
+    expect(mp.updatedPlans).toEqual([{ id: 'p1', body: { payment_methods_allowed: TERMS_PAYMENTS } }]);
+    expect(mp.calls).toEqual(['/preapproval_plan/p1', '/preapproval_plan/p1']);
+    expect(after).toEqual({
+      planId: 'p1',
+      status: 'active',
+      paymentTypes: ['account_money', 'credit_card'],
+      paymentMethods: [],
+      restricted: true,
+    });
+
+    // Resposta 200 sem mudar nada: quem chama descobre pela consulta.
+    mp.plans['p2'] = { ...plan(), id: 'p2' };
+    mp.ignorePlanUpdates = true;
+    expect((await provider().restrictPayments('p2')).restricted).toBe(false);
+  });
+
+  it('na recusa, mostra o motivo do Mercado Pago sem e-mail nem token e não repete o PUT', async () => {
+    mp.plans['p1'] = plan();
+    mp.failure = (path) =>
+      path === '/preapproval_plan/p1'
+        ? { status: 400, message: 'payment_types inválido\n(dono@example.com, APP_USR-123-abc)' }
+        : null;
+    await expect(provider().restrictPayments('p1')).rejects.toThrow(
+      'Mercado Pago: HTTP 400 em /preapproval_plan/p1. Motivo: payment_types inválido ([e-mail], [token])',
+    );
+    mp.failure = (path) =>
+      path === '/preapproval_plan/p1' ? { status: 400, message: 'conta josé.ção@exemplo.com.br recusada' } : null;
+    await expect(provider().restrictPayments('p1')).rejects.toThrow('Motivo: conta [e-mail] recusada');
+
+    mp.failure = (path) => (path === '/preapproval_plan/p1' ? { status: 503, message: '' } : null);
+    await expect(provider().restrictPayments('p1')).rejects.toThrow(/^Mercado Pago: HTTP 503 em \/preapproval_plan\/p1\.$/);
+    expect(mp.calls.filter((c) => c === '/preapproval_plan/p1')).toHaveLength(3);
+    expect(slept).toEqual([]);
+    expect(mp.updatedPlans).toEqual([]);
+
+    // Corpo de erro que nem é JSON: fica só o status.
+    const broken = new MercadoPagoProvider({
+      accessToken: TEST_ACCESS_TOKEN,
+      fetch: () => Promise.resolve({ ok: false, status: 400, json: () => Promise.reject(new SyntaxError('x')) }),
+    });
+    await expect(broken.restrictPayments('p1')).rejects.toThrow(/^Mercado Pago: HTTP 400 em \/preapproval_plan\/p1\.$/);
   });
 });

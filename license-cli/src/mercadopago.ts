@@ -13,6 +13,10 @@
  *    planos padrão): o POST devolve id e init_point, o link de assinatura do plano;
  *  - GET /preapproval_plan/search → planos da conta, com paginação offset/limit; cada item traz
  *    id, status ("active" ou "canceled"), external_reference, auto_recurring e init_point.
+ *  - PUT /preapproval_plan/{id} → atualiza o plano; o corpo aceita payment_methods_allowed,
+ *    com as listas payment_types e payment_methods de objetos { id } (conferida em 08/12/2026).
+ *    A documentação não lista os valores aceitos: os usados aqui são os tipos de pagamento do
+ *    Mercado Pago (credit_card, account_money, ticket para boleto, bank_transfer para Pix...).
  *
  * Por isso o e-mail é procurado em cascata: no item da busca, no detalhe da assinatura e, por
  * último, no pagador de um pagamento aprovado daquela assinatura.
@@ -36,6 +40,7 @@ import {
   type PaymentProvider,
   type PaymentRecord,
   type PlanCopy,
+  type PlanPayments,
   type PlanProvider,
   type PlanRecord,
   type ProviderListing,
@@ -51,7 +56,7 @@ const ACTIVE_STATUS = 'authorized';
 
 export type FetchLike = (
   url: string,
-  init: { method?: 'GET' | 'POST'; headers: Record<string, string>; body?: string; signal?: AbortSignal },
+  init: { method?: 'GET' | 'POST' | 'PUT'; headers: Record<string, string>; body?: string; signal?: AbortSignal },
 ) => Promise<{
   ok: boolean;
   status: number;
@@ -95,6 +100,58 @@ const RECURRING_FIELDS = [
   'transaction_amount',
   'currency_id',
 ] as const;
+
+/**
+ * Tipos de pagamento que os planos aceitam, os mesmos dos termos de uso: cartão de crédito e
+ * saldo da conta Mercado Pago. Boleto, Pix, cartão de débito e os demais ficam de fora.
+ */
+export const PLAN_PAYMENT_TYPES: readonly string[] = ['account_money', 'credit_card'];
+
+/** payment_methods_allowed dos planos: só os tipos acima, sem liberar meios avulsos. */
+function allowedPayments(): Json {
+  return { payment_types: PLAN_PAYMENT_TYPES.map((id) => ({ id })), payment_methods: [] };
+}
+
+/** IDs de uma lista de objetos { id }, sem vazios nem repetidos, em ordem alfabética. */
+function idsOf(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  const ids = list.map((item) => (isObject(item) ? text(item['id']) : '')).filter((id) => id !== '');
+  return [...new Set(ids)].sort();
+}
+
+/** Meios de pagamento de um plano, como o GET /preapproval_plan/{id} devolve. */
+function paymentsOf(planId: string, plan: Json): PlanPayments {
+  const allowed = isObject(plan['payment_methods_allowed']) ? plan['payment_methods_allowed'] : {};
+  const paymentTypes = idsOf(allowed['payment_types']);
+  const paymentMethods = idsOf(allowed['payment_methods']);
+  const restricted =
+    paymentMethods.length === 0 &&
+    paymentTypes.length === PLAN_PAYMENT_TYPES.length &&
+    PLAN_PAYMENT_TYPES.every((id) => paymentTypes.includes(id));
+  return { planId, status: text(plan['status']), paymentTypes, paymentMethods, restricted };
+}
+
+/**
+ * Motivo que o Mercado Pago dá ao recusar a criação ou a mudança de um plano, curto e em uma
+ * linha. A resposta trata do plano enviado, não de clientes; mesmo assim, qualquer coisa com
+ * cara de e-mail ou de token é trocada antes de ir para o log.
+ */
+async function refusal(response: { json(): Promise<unknown> }): Promise<string> {
+  let message = '';
+  try {
+    const body = await response.json();
+    message = isObject(body) ? text(body['message']) : '';
+  } catch {
+    return '';
+  }
+  const clean = message
+    .replace(/[^\s@()<>[\]{},;:"']+@[^\s@()<>[\]{},;:"']+/g, '[e-mail]')
+    .replace(/\b(?:APP_USR|TEST)-[\w-]+/g, '[token]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200);
+  return clean === '' ? '' : ` Motivo: ${clean}`;
+}
 
 /** Situações de um pagamento que já foi aprovado em algum momento. */
 const ONCE_APPROVED = new Set(['approved', 'refunded', 'charged_back', 'in_mediation']);
@@ -156,14 +213,15 @@ export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider, 
   }
 
   /**
-   * POST sem novas tentativas: criar duas vezes o mesmo plano por causa de uma resposta
-   * perdida seria pior do que falhar e pedir para rodar de novo.
+   * POST e PUT sem novas tentativas: criar duas vezes o mesmo plano por causa de uma resposta
+   * perdida seria pior do que falhar e pedir para rodar de novo. Na recusa, o erro traz o
+   * motivo que o Mercado Pago der.
    */
-  private async post(path: string, payload: Json): Promise<Json> {
+  private async send(method: 'POST' | 'PUT', path: string, payload: Json): Promise<Json> {
     let body: unknown;
     try {
       const response = await this.fetchImpl(API_BASE + path, {
-        method: 'POST',
+        method,
         headers: {
           Authorization: `Bearer ${this.accessToken}`,
           Accept: 'application/json',
@@ -172,7 +230,9 @@ export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider, 
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
-      if (!response.ok) throw new ProviderError(`Mercado Pago: HTTP ${response.status} em ${path}.`);
+      if (!response.ok) {
+        throw new ProviderError(`Mercado Pago: HTTP ${response.status} em ${path}.${await refusal(response)}`);
+      }
       body = await response.json();
     } catch (error) {
       if (error instanceof ProviderError) throw error;
@@ -286,16 +346,16 @@ export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider, 
     for (const field of RECURRING_FIELDS) {
       if (recurring[field] !== undefined && recurring[field] !== null) autoRecurring[field] = recurring[field];
     }
+    // Os meios de pagamento não vêm do modelo: o plano do afiliado nasce só com os dos termos,
+    // mesmo que o modelo tenha sido mudado no painel.
     const payload: Json = {
       reason,
       auto_recurring: autoRecurring,
       back_url: backUrl,
       external_reference: reference,
+      payment_methods_allowed: allowedPayments(),
     };
-    if (isObject(template['payment_methods_allowed'])) {
-      payload['payment_methods_allowed'] = template['payment_methods_allowed'];
-    }
-    return this.createdPlan(await this.post('/preapproval_plan', payload));
+    return this.createdPlan(await this.send('POST', '/preapproval_plan', payload));
   }
 
   /** ID e link de um plano recém-criado; recusa link que não seja de assinatura do Mercado Pago. */
@@ -345,7 +405,7 @@ export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider, 
     }
     // Sem free_trial (o app já dá o período de teste) e sem billing_day: a cobrança cai no dia
     // da assinatura, sem valor proporcional.
-    const created = await this.post('/preapproval_plan', {
+    const created = await this.send('POST', '/preapproval_plan', {
       reason: plan.reason,
       auto_recurring: {
         frequency: plan.months,
@@ -353,10 +413,28 @@ export class MercadoPagoProvider implements PaymentProvider, AffiliateProvider, 
         transaction_amount: plan.amountCents / 100,
         currency_id: 'BRL',
       },
+      payment_methods_allowed: allowedPayments(),
       back_url: plan.backUrl,
       external_reference: plan.reference,
     });
     return this.createdPlan(created);
+  }
+
+  /* ---------- Meios de pagamento dos planos ---------- */
+
+  async planPayments(planId: string): Promise<PlanPayments> {
+    return paymentsOf(planId, await this.get(`/preapproval_plan/${encodeURIComponent(planId)}`));
+  }
+
+  /**
+   * Deixa o plano só com cartão de crédito e saldo. O resultado vem de uma consulta nova,
+   * depois da mudança, e não da resposta do PUT: é o que o checkout passa a usar.
+   */
+  async restrictPayments(planId: string): Promise<PlanPayments> {
+    await this.send('PUT', `/preapproval_plan/${encodeURIComponent(planId)}`, {
+      payment_methods_allowed: allowedPayments(),
+    });
+    return this.planPayments(planId);
   }
 
   async listSubscriptions(planId: string): Promise<SubscriptionRecord[]> {

@@ -97,9 +97,17 @@ Os quatro planos (Pro mensal, Pro anual, Farm mensal e Farm anual) saem do workf
 
 Os planos também podem ser criados à mão no painel do Mercado Pago, com os mesmos valores, sem período grátis e sem cobrança proporcional.
 
+**Meios de pagamento.** Os planos aceitam só cartão de crédito e saldo do Mercado Pago, como dizem os termos de uso. Os criados pelo `license-cli` (os padrão e os de afiliados) já nascem assim. Para conferir os que já existem e limitar os que aceitam mais (boleto ou Pix, por exemplo):
+
+1. Em _Actions → Licenças → Run workflow_, marque **Simular** e **Limitar os meios de pagamento**. O resumo da execução mostra o que cada plano aceita hoje.
+2. Rode de novo marcando só **Limitar os meios de pagamento**. Os planos que já estão certos não mudam, e cada plano mudado é consultado de novo para confirmar.
+3. Abra o link de assinatura de um plano e clique em **Escolher meio de pagamento**: boleto não deve aparecer.
+
+Plano criado ou mudado à mão no painel precisa passar por esses passos também.
+
 ### 5. Validar a sincronização antes de confiar nela
 
-A integração foi escrita a partir da documentação pública do Mercado Pago e testada com respostas simuladas. **Ela ainda não foi executada contra a API real.** Antes de vender, confira com credenciais de teste:
+A integração foi escrita a partir da documentação pública do Mercado Pago e testada com respostas simuladas. Em 08/12/2026, a busca de planos e de assinaturas rodou na API real (`sync --dry-run` pelo workflow), mas ainda sem nenhuma assinatura: os pontos da tabela abaixo só se confirmam com a primeira. Para confirmar antes da primeira venda, use credenciais de teste:
 
 ```powershell
 # Copie a chave privada do cofre e rode:

@@ -64,8 +64,9 @@ export interface PaymentRecord {
 
 export interface AffiliateProvider {
   /**
-   * Cria um plano igual ao modelo (preço, ciclo, meios de pagamento, textos) e devolve o ID e
-   * o link de assinatura dele. `reference` identifica o afiliado no painel do provedor.
+   * Cria um plano igual ao modelo (preço, ciclo, textos), só com os meios de pagamento dos
+   * termos de uso, e devolve o ID e o link de assinatura dele. `reference` identifica o
+   * afiliado no painel do provedor.
    */
   copyPlan(templatePlanId: string, reference: string): Promise<PlanCopy>;
   /** Todas as assinaturas do plano, em qualquer situação. */
@@ -104,11 +105,28 @@ export interface PlanRecord {
   amountCents: number | null;
 }
 
+/** Meios de pagamento que um plano aceita, como o provedor informa. */
+export interface PlanPayments {
+  planId: string;
+  /** Situação do plano no provedor ("active", "canceled"...; '' se ele não informar). */
+  status: string;
+  /** Tipos de pagamento liberados, em ordem alfabética. Vazio junto com paymentMethods: todos. */
+  paymentTypes: string[];
+  /** Meios de pagamento liberados um a um, em ordem alfabética. */
+  paymentMethods: string[];
+  /** true quando o plano aceita só os meios dos termos de uso: cartão de crédito e saldo. */
+  restricted: boolean;
+}
+
 export interface PlanProvider {
   /** Todos os planos de assinatura da conta, em qualquer situação. */
   listPlans(): Promise<PlanRecord[]>;
-  /** Cria um plano e devolve o ID e o link de assinatura dele. */
+  /** Cria um plano, já só com os meios de pagamento dos termos, e devolve o ID e o link dele. */
   createPlan(plan: NewPlan): Promise<PlanCopy>;
+  /** Meios de pagamento que o plano aceita hoje. */
+  planPayments(planId: string): Promise<PlanPayments>;
+  /** Deixa o plano só com os meios de pagamento dos termos e devolve como ele ficou. */
+  restrictPayments(planId: string): Promise<PlanPayments>;
 }
 
 /** Falha ao consultar o provedor. A mensagem nunca contém e-mails, tokens ou segredos. */
