@@ -82,7 +82,8 @@ Os quatro planos (Pro mensal, Pro anual, Farm mensal e Farm anual) saem do workf
 
 1. Em _Actions → Licenças → Run workflow_, marque **Simular** e **Criar os planos padrão**. A execução só consulta o Mercado Pago e mostra o que seria criado.
 2. Rode de novo marcando só **Criar os planos padrão**. Cada plano usa o preço de `config/plans.json` e cobra no dia da assinatura. Ele não tem período grátis, porque o teste é dado pelo app. Depois de assinar, o cliente volta para `obrigado.html`, no site.
-3. Rodar de novo não duplica. Um plano ativo com a mesma referência externa é reaproveitado. A referência segue o formato `filamenta:<plano>:<ciclo>:<preço em centavos>`, então um preço novo gera um plano novo.
+3. Rodar de novo não duplica. Um plano ativo com a mesma referência externa é reaproveitado. A referência segue o formato `filamenta:<plano>:<ciclo>:<preço em centavos>`.
+   Depois das primeiras vendas, não troque o ID de um plano em `config/plans.json`. O sync só reconhece as assinaturas dos planos que estão lá, e quem já assina continua no plano antigo.
 4. O resumo da execução traz os IDs e os links no formato do `checkout` de cada plano:
 
    ```json

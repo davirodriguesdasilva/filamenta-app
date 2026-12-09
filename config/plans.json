@@ -51,12 +51,12 @@
       },
       "checkout": {
         "monthly": {
-          "url": "",
-          "mpPlanId": ""
+          "url": "https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=5fada1a04122423c87251cd5635e8898",
+          "mpPlanId": "5fada1a04122423c87251cd5635e8898"
         },
         "yearly": {
-          "url": "",
-          "mpPlanId": ""
+          "url": "https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=d399d02ecc144386bce38f7ebf4c0c03",
+          "mpPlanId": "d399d02ecc144386bce38f7ebf4c0c03"
         }
       }
     },
@@ -82,12 +82,12 @@
       },
       "checkout": {
         "monthly": {
-          "url": "",
-          "mpPlanId": ""
+          "url": "https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=89cbf0df2c044986b3e6f9cdf988b7c3",
+          "mpPlanId": "89cbf0df2c044986b3e6f9cdf988b7c3"
         },
         "yearly": {
-          "url": "",
-          "mpPlanId": ""
+          "url": "https://www.mercadopago.com.br/subscriptions/checkout?preapproval_plan_id=ff910f8936a7494fa7938eafa7ad8ad5",
+          "mpPlanId": "ff910f8936a7494fa7938eafa7ad8ad5"
         }
       }
     }
