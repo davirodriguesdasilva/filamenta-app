@@ -10,6 +10,7 @@ import {
   issue,
   keygen,
   link,
+  list,
   maskEmail,
   parseArgs,
   plansCreate,
@@ -25,6 +26,7 @@ import {
 import { DEFAULT_AFFILIATES, MemoryAffiliatesStore } from './affiliates.js';
 import type { PlanSpec } from './config.js';
 import { MemoryLinksStore } from './links.js';
+import { PROVIDER_NAME } from './mercadopago.js';
 import {
   ProviderError,
   type AffiliateProvider,
@@ -38,11 +40,13 @@ import {
 import { MemoryLicenseStore } from './store.js';
 import type { PlanBinding } from './sync.js';
 import {
+  LICENSE_VERSION,
   decodeLicense,
   generateLicenseKeyPair,
   licenseFileHash,
   signLicense,
   verifyLicense,
+  type LicensePayload,
 } from './vendor/license-format.js';
 
 // Chaves geradas em memória a cada execução: nenhuma chave real entra nos testes.
@@ -446,6 +450,170 @@ describe('revoke', () => {
   });
 });
 
+describe('list', () => {
+  /** Publica uma licença de assinatura como o sync faria: curta, com o fim do período pago. */
+  function publishSubscription(email: string, overrides: Partial<LicensePayload> = {}): string {
+    const hash = licenseFileHash(email, SALT);
+    const payload: LicensePayload = {
+      v: LICENSE_VERSION,
+      licenseId: `assinatura-${hash.slice(0, 6)}`,
+      emailHash: hash,
+      plan: 'pro',
+      issuedAt: '2026-12-01T12:00:00.000Z',
+      // 22h30 do dia 04 em Brasília: a lista mostra a data de lá, não a de Londres.
+      expiresAt: '2027-01-05T01:30:00.000Z',
+      source: PROVIDER_NAME,
+      paidUntil: '2027-01-02T12:00:00.000Z',
+      ...overrides,
+    };
+    store.write(hash, { v: LICENSE_VERSION, token: signLicense(payload, keys.privateKey) });
+    return hash;
+  }
+
+  const row = (hash: string): string => lines.find((line) => line.includes(hash.slice(0, 12))) ?? '';
+
+  it('sem nenhum arquivo, diz que não há licença publicada', () => {
+    expect(list(context())).toEqual([]);
+    expect(lines).toEqual(['Nenhuma licença publicada em licenses/.']);
+  });
+
+  it('mostra plano, origem, datas e situação de cada licença, sem nenhum e-mail', () => {
+    const courtesy = publish(context(), { email: 'parente@gmail.com', plan: 'farm', days: '365', source: 'cortesia' });
+    const subscription = publishSubscription('assinante@example.com');
+    const expired = publish(context({ now: () => new Date('2026-10-01T12:00:00.000Z') }), {
+      email: 'vencida@example.com',
+      plan: 'pro',
+      days: '30',
+    });
+    const revoked = publish(context(), { email: 'revogada@example.com', plan: 'pro', days: '30' });
+    revoke(context(), { email: 'revogada@example.com' });
+    lines = [];
+
+    const result = list(context());
+
+    expect(result.map((license) => [license.hash, license.state])).toEqual([
+      // Válidas primeiro, a que vence antes em cima.
+      [subscription, 'valid'],
+      [courtesy, 'valid'],
+      [expired, 'expired'],
+      [revoked, 'revoked'],
+    ]);
+    expect(lines[0]).toBe('Licenças publicadas: 4');
+    expect(lines[2]).toMatch(/^ {2}arquivo\s+plano\s+origem\s+emitida\s+vale até\s+pago até\s+situação$/);
+    expect(row(subscription)).toMatch(
+      /^ {2}[0-9a-f]{12}…\s+pro\s+assinatura\s+01\/12\/2026\s+04\/01\/2027\s+02\/01\/2027\s+válida$/,
+    );
+    expect(row(courtesy)).toMatch(
+      /^ {2}[0-9a-f]{12}…\s+farm\s+cortesia\s+07\/12\/2026\s+07\/12\/2027\s+-\s+válida, faltam 365 dias$/,
+    );
+    expect(row(expired)).toMatch(/\s+pro\s+manual\s+01\/10\/2026\s+31\/10\/2026\s+-\s+vencida$/);
+    expect(row(revoked)).toMatch(/\s+pro\s+manual\s+07\/12\/2026\s+06\/01\/2027\s+-\s+revogada$/);
+    expect(lines.slice(-4)).toEqual([
+      'válidas:   2 (assinatura: 1, cortesia: 1)',
+      'vencidas:  1',
+      'revogadas: 1',
+      'inválidas: 0',
+    ]);
+    // Os arquivos são públicos e só trazem o hash: a lista não tem e-mail para mostrar.
+    expect(output()).not.toContain('@');
+  });
+
+  it('alinha as colunas pela célula mais larga', () => {
+    publish(context(), { email: 'a@example.com', plan: 'farm', days: '10', source: 'parceria-de-conteudo' });
+    publishSubscription('b@example.com');
+    lines = [];
+
+    list(context());
+
+    const table = lines.filter((line) => line.startsWith('  '));
+    const column = table[0]!.indexOf('situação');
+    expect(table).toHaveLength(3);
+    for (const line of table) {
+      expect(line.slice(column - 2, column)).toBe('  ');
+      expect(line[column]).not.toBe(' ');
+      expect(line).toBe(line.trimEnd());
+    }
+  });
+
+  it('na licença emitida à mão, diz quanto falta para vencer', () => {
+    const lastDay = publish(context(), { email: 'um@example.com', plan: 'pro', days: '1' });
+    const twoDays = publish(context(), { email: 'dois@example.com', plan: 'pro', days: '2' });
+    lines = [];
+
+    list(context());
+
+    expect(row(lastDay)).toMatch(/válida, vence em até 1 dia$/);
+    expect(row(twoDays)).toMatch(/válida, faltam 2 dias$/);
+    expect(lines.at(-4)).toBe('válidas:   2 (manual: 2)');
+  });
+
+  it('aponta o arquivo que o app nunca aceitaria: ilegível, de outra chave ou de outro e-mail', () => {
+    const other = generateLicenseKeyPair();
+    const otherKey = publish(context({ env: { LICENSE_PRIVATE_KEY: other.privateKey }, publicKey: '' }), {
+      email: 'outra-chave@example.com',
+      plan: 'pro',
+      days: '30',
+    });
+    const misplaced = licenseFileHash('arquivo@example.com', SALT);
+    store.write(misplaced, {
+      v: LICENSE_VERSION,
+      token: issue(context(), { email: 'dono-do-token@example.com', plan: 'farm', days: '30' }),
+    });
+    const unreadable = 'f'.repeat(64);
+    const published = store.hashes.bind(store);
+    store.hashes = () => [...published(), unreadable].sort();
+    lines = [];
+
+    const result = list(context());
+
+    expect(result.map((license) => license.state)).toEqual(['invalid', 'invalid', 'invalid']);
+    expect(row(otherKey)).toMatch(/…(\s+-){5}\s+inválida \(BAD_SIGNATURE\)$/);
+    expect(row(unreadable)).toMatch(/…(\s+-){5}\s+inválida \(arquivo ilegível\)$/);
+    // A assinatura confere, então os dados aparecem; o que não confere é o nome do arquivo.
+    expect(row(misplaced)).toMatch(/\s+farm\s+manual\s+07\/12\/2026\s+06\/01\/2027\s+-\s+inválida \(token de outro e-mail\)$/);
+    expect(lines.slice(-4)).toEqual(['válidas:   0', 'vencidas:  0', 'revogadas: 0', 'inválidas: 3']);
+  });
+
+  it('com --email, mostra só a licença desse e-mail, sem mostrá-lo inteiro', () => {
+    const hash = publish(context(), { email: 'parente@gmail.com', plan: 'farm', days: '365', source: 'cortesia' });
+    publishSubscription('assinante@example.com');
+    lines = [];
+
+    // No Gmail, pontos, maiúsculas e "+etiqueta" não mudam a conta.
+    const result = list(context(), { email: 'Par.Ente+loja@gmail.com' });
+
+    expect(result.map((license) => license.hash)).toEqual([hash]);
+    expect(lines[0]).toBe('Licença publicada para p***@gmail.com:');
+    expect(lines.filter((line) => line.startsWith('  '))).toHaveLength(2);
+    expect(row(hash)).toMatch(/válida, faltam 365 dias$/);
+    expect(output()).not.toContain('válidas:');
+    expect(output()).not.toContain('parente');
+  });
+
+  it('com --email, segue o vínculo e avisa quando não há licença', () => {
+    const account = publishSubscription('conta@gmail.com');
+    const links = new MemoryLinksStore({ [licenseFileHash('pagador@outlook.com', SALT)]: account });
+
+    expect(list(context({ links }), { email: 'pagador@outlook.com' }).map((license) => license.hash)).toEqual([account]);
+    expect(lines[0]).toBe('Licença publicada para p***@outlook.com, pela conta vinculada:');
+
+    lines = [];
+    expect(list(context(), { email: 'ninguem@example.com' })).toEqual([]);
+    expect(lines).toEqual(['Nenhuma licença publicada para n***@example.com.']);
+  });
+
+  it('valida as opções e não precisa de segredo nenhum', () => {
+    publish(context(), { email: 'a@example.com', plan: 'pro', days: '30' });
+    lines = [];
+
+    expect(list(context({ env: {} }))).toHaveLength(1);
+    expect(() => list(context(), { email: 'sem-arroba' })).toThrow('E-mail inválido');
+    expect(() => list(context(), { email: true })).toThrow('--email');
+    expect(() => list(context({ publicSalt: ' ' }), { email: 'a@example.com' })).toThrow('Sal público');
+    expect(() => list(context({ env: {}, publicKey: '' }))).toThrow('Sem chave pública');
+  });
+});
+
 describe('link (vínculo de e-mail pelo atendimento)', () => {
   const payer = licenseFileHash('pagador@outlook.com', SALT);
   const account = licenseFileHash('conta@gmail.com', SALT);
@@ -730,6 +898,7 @@ describe('ajuda', () => {
       'verify',
       'publish',
       'revoke',
+      'list',
       'link',
       '--payer-email',
       '--account-email',

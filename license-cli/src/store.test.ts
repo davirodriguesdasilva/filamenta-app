@@ -50,6 +50,25 @@ describe('FileLicenseStore', () => {
     expect(store.read(OTHER)).toBeNull();
   });
 
+  it('lista os hashes com arquivo, sem o revoked.json, o affiliates.json nem arquivos estranhos', () => {
+    expect(new FileLicenseStore(join(dir, 'nao-existe')).hashes()).toEqual([]);
+
+    const store = new FileLicenseStore(dir);
+    const corrupted = 'c'.repeat(64);
+    store.write(OTHER, { v: 1, token: 'ghi.jkl' });
+    store.write(HASH, { v: 1, token: 'abc.def' });
+    store.addRevoked('lic-1');
+    store.writeAffiliates({ v: 1, token: 'lista.assinada' });
+    writeFileSync(join(dir, 'notas.txt'), 'x');
+    writeFileSync(join(dir, `${'D'.repeat(64)}.json`), '{}');
+    writeFileSync(join(dir, `${'e'.repeat(64)}.json.bak`), '{}');
+    // O arquivo corrompido entra: quem lista precisa saber que ele existe, mesmo sem conseguir ler.
+    writeFileSync(join(dir, `${corrupted}.json`), '{ isto não é json');
+
+    expect(store.hashes()).toEqual([HASH, OTHER, corrupted]);
+    expect(store.read(corrupted)).toBeNull();
+  });
+
   it('mantém a lista de revogadas ordenada e sem repetição', () => {
     const store = new FileLicenseStore(join(dir, 'nova'));
     expect(store.readRevoked()).toEqual([]);
@@ -90,6 +109,7 @@ describe('MemoryLicenseStore', () => {
     store.write(OTHER, { v: 1, token: 't2' });
     expect(store.writes).toEqual([OTHER]);
     expect(store.read(OTHER)?.token).toBe('t2');
+    expect(store.hashes()).toEqual([HASH, OTHER]);
 
     expect(store.addRevoked('x')).toBe(false);
     expect(store.addRevoked('a')).toBe(true);
@@ -115,6 +135,7 @@ describe('ReadOnlyStore', () => {
     expect(store.remove(HASH)).toBe(false);
 
     expect(store.read(HASH)?.token).toBe('t1');
+    expect(store.hashes()).toEqual([HASH]);
     expect(store.readRevoked()).toEqual(['x']);
     expect(store.wouldWrite).toEqual([OTHER]);
     expect(store.wouldRevoke).toEqual(['lic-9']);

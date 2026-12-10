@@ -3,7 +3,7 @@
  * `affiliates.json` (lista assinada dos afiliados).
  * O nome do arquivo é o sha256 de "e-mail:sal", então a pasta publicada não expõe e-mails.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   LICENSE_VERSION,
@@ -13,6 +13,8 @@ import {
 } from './vendor/license-format.js';
 
 export interface LicenseStore {
+  /** Hashes com arquivo na pasta, em ordem. O revoked.json e o affiliates.json ficam de fora. */
+  hashes(): string[];
   read(hash: string): LicenseFile | null;
   write(hash: string, file: LicenseFile): void;
   /** Apaga o arquivo do hash. Devolve false se ele não existia. */
@@ -26,6 +28,7 @@ export interface LicenseStore {
 }
 
 const HASH = /^[0-9a-f]{64}$/;
+const LICENSE_FILE = /^[0-9a-f]{64}\.json$/;
 
 function assertHash(hash: string): void {
   if (!HASH.test(hash)) throw new Error('Nome de arquivo de licença inválido.');
@@ -50,6 +53,14 @@ export class FileLicenseStore implements LicenseStore {
   private path(hash: string): string {
     assertHash(hash);
     return join(this.dir, `${hash}.json`);
+  }
+
+  hashes(): string[] {
+    if (!existsSync(this.dir)) return [];
+    return readdirSync(this.dir)
+      .filter((name) => LICENSE_FILE.test(name))
+      .map((name) => name.slice(0, -'.json'.length))
+      .sort();
   }
 
   read(hash: string): LicenseFile | null {
@@ -109,6 +120,10 @@ export class MemoryLicenseStore implements LicenseStore {
     this.revoked = [...(initial.revoked ?? [])];
   }
 
+  hashes(): string[] {
+    return [...this.files.keys()].sort();
+  }
+
   read(hash: string): LicenseFile | null {
     assertHash(hash);
     return this.files.get(hash) ?? null;
@@ -153,6 +168,9 @@ export class ReadOnlyStore implements LicenseStore {
   readonly wouldRemove: string[] = [];
   readonly wouldRevoke: string[] = [];
   constructor(private readonly inner: LicenseStore) {}
+  hashes(): string[] {
+    return this.inner.hashes();
+  }
   read(hash: string): LicenseFile | null {
     return this.inner.read(hash);
   }

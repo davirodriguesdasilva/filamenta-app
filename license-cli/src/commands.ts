@@ -417,6 +417,164 @@ export function revoke(ctx: CommandContext, flags: Flags): boolean {
   return added;
 }
 
+/* ---------- list ---------- */
+
+/**
+ * Um arquivo de licenses/ conferido como o app confere. Com a situação "invalid" o app nunca
+ * aceitaria o arquivo, e `problem` diz por quê.
+ */
+export type PublishedLicense =
+  | { hash: string; state: 'valid' | 'expired' | 'revoked'; payload: LicensePayload; problem: null }
+  | { hash: string; state: 'invalid'; payload: LicensePayload | null; problem: string };
+
+/** Ordem em que a lista mostra as situações: o que vale primeiro. */
+const STATE_ORDER: ReadonlyArray<PublishedLicense['state']> = ['valid', 'expired', 'revoked', 'invalid'];
+const LIST_HEADER = ['arquivo', 'plano', 'origem', 'emitida', 'vale até', 'pago até', 'situação'];
+const DAY_MS = 86_400_000;
+
+/** "2027-12-10T03:00:00.000Z" → "10/12/2027", no horário de Brasília. */
+function brazilDate(iso: string): string {
+  const [year, month, day] = brazilDay(iso).split('-');
+  return `${day}/${month}/${year}`;
+}
+
+/** As licenças do provedor de pagamentos aparecem como "assinatura"; as outras, como foram emitidas. */
+function originOf(payload: LicensePayload): string {
+  return payload.source === PROVIDER_NAME ? 'assinatura' : payload.source;
+}
+
+function inspectPublished(
+  ctx: CommandContext,
+  hash: string,
+  publicKey: string,
+  revoked: ReadonlySet<string>,
+): PublishedLicense {
+  const file = ctx.store.read(hash);
+  if (!file) return { hash, state: 'invalid', payload: null, problem: 'arquivo ilegível' };
+  const result = verifyLicense(file.token, publicKey);
+  if (!result.ok) return { hash, state: 'invalid', payload: null, problem: result.reason };
+  const { payload } = result;
+  // O app procura o arquivo pelo hash do e-mail e recusa um token emitido para outro hash.
+  if (payload.emailHash !== hash) {
+    return { hash, state: 'invalid', payload, problem: 'token de outro e-mail' };
+  }
+  if (revoked.has(payload.licenseId)) return { hash, state: 'revoked', payload, problem: null };
+  if (Date.parse(payload.expiresAt) < ctx.now().getTime()) {
+    return { hash, state: 'expired', payload, problem: null };
+  }
+  return { hash, state: 'valid', payload, problem: null };
+}
+
+/**
+ * A licença de assinatura é curta e o sync a renova sozinho: o que interessa nela é o "pago
+ * até". Na emitida à mão, a validade é a data final, e a lista diz quanto falta.
+ */
+function validFor(payload: LicensePayload, now: number): string {
+  if (payload.source === PROVIDER_NAME) return 'válida';
+  const days = Math.ceil((Date.parse(payload.expiresAt) - now) / DAY_MS);
+  return days <= 1 ? 'válida, vence em até 1 dia' : `válida, faltam ${days} dias`;
+}
+
+function listRow(license: PublishedLicense, now: number): string[] {
+  const situation =
+    license.state === 'invalid'
+      ? `inválida (${license.problem})`
+      : license.state === 'revoked'
+        ? 'revogada'
+        : license.state === 'expired'
+          ? 'vencida'
+          : validFor(license.payload, now);
+  const { payload } = license;
+  if (!payload) return [shortHash(license.hash), '-', '-', '-', '-', '-', situation];
+  return [
+    shortHash(license.hash),
+    payload.plan,
+    originOf(payload),
+    brazilDate(payload.issuedAt),
+    brazilDate(payload.expiresAt),
+    payload.paidUntil === undefined ? '-' : brazilDate(payload.paidUntil),
+    situation,
+  ];
+}
+
+/** Colunas alinhadas pela célula mais larga de cada uma. */
+function alignColumns(rows: ReadonlyArray<ReadonlyArray<string>>): string[] {
+  // Toda linha tem as mesmas colunas do cabeçalho.
+  const widths = LIST_HEADER.map((_, column) => Math.max(...rows.map((row) => row[column]!.length)));
+  return rows.map((row) => `  ${row.map((cell, column) => cell.padEnd(widths[column]!)).join('  ')}`.trimEnd());
+}
+
+function listSummary(licenses: ReadonlyArray<PublishedLicense>): string[] {
+  const count = (state: PublishedLicense['state']): number =>
+    licenses.filter((license) => license.state === state).length;
+  const origins = new Map<string, number>();
+  for (const license of licenses) {
+    if (license.state !== 'valid') continue;
+    const origin = originOf(license.payload);
+    origins.set(origin, (origins.get(origin) ?? 0) + 1);
+  }
+  const byOrigin = [...origins]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([origin, total]) => `${origin}: ${total}`)
+    .join(', ');
+  return [
+    `válidas:   ${count('valid')}${byOrigin === '' ? '' : ` (${byOrigin})`}`,
+    `vencidas:  ${count('expired')}`,
+    `revogadas: ${count('revoked')}`,
+    `inválidas: ${count('invalid')}`,
+  ];
+}
+
+/**
+ * Mostra as licenças publicadas em licenses/: plano, origem, datas e situação de cada uma. Os
+ * arquivos só trazem o hash do e-mail, então a lista não tem como dizer de quem é cada licença;
+ * com --email, mostra só a desse e-mail (ou a da conta vinculada a ele). Não usa segredo
+ * nenhum e não mostra nada que já não esteja nos arquivos públicos.
+ */
+export function list(ctx: CommandContext, flags: Flags = {}): PublishedLicense[] {
+  const publicKey = publicKeyFor(ctx);
+  const revoked = new Set(ctx.store.readRevoked());
+  let hashes = ctx.store.hashes();
+  const single = 'email' in flags;
+  if (single) {
+    const email = parseEmail(need(flags, 'email'));
+    const own = licenseFileHash(email, publicSaltOf(ctx));
+    const hash = ctx.links.read()[own] ?? own;
+    if (!hashes.includes(hash)) {
+      ctx.out(`Nenhuma licença publicada para ${maskEmail(email)}.`);
+      return [];
+    }
+    hashes = [hash];
+    ctx.out(`Licença publicada para ${maskEmail(email)}${hash === own ? '' : ', pela conta vinculada'}:`);
+  } else if (hashes.length === 0) {
+    ctx.out('Nenhuma licença publicada em licenses/.');
+    return [];
+  } else {
+    ctx.out(`Licenças publicadas: ${hashes.length}`);
+  }
+
+  const now = ctx.now().getTime();
+  const expiry = (license: PublishedLicense): number =>
+    license.payload ? Date.parse(license.payload.expiresAt) : 0;
+  const licenses = hashes
+    .map((hash) => inspectPublished(ctx, hash, publicKey, revoked))
+    .sort(
+      (a, b) =>
+        STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) ||
+        expiry(a) - expiry(b) ||
+        a.hash.localeCompare(b.hash),
+    );
+  ctx.out('');
+  for (const line of alignColumns([LIST_HEADER, ...licenses.map((license) => listRow(license, now))])) {
+    ctx.out(line);
+  }
+  if (!single) {
+    ctx.out('');
+    for (const line of listSummary(licenses)) ctx.out(line);
+  }
+  return licenses;
+}
+
 /* ---------- link ---------- */
 
 /**
@@ -896,6 +1054,9 @@ Comandos:
   revoke  --license-id <id>   (ou --email <e-mail>)
           Inclui a licença em licenses/revoked.json. Com --email, revoga a que está publicada
           para o e-mail. É definitivo: para devolver o acesso, publique uma licença nova.
+  list    [--email <e-mail>]
+          Mostra as licenças publicadas em licenses/: plano, origem, datas e situação de cada
+          uma. Os arquivos só trazem o hash do e-mail; com --email, mostra só a desse e-mail.
   link    --payer-email <e-mail do pagamento> --account-email <conta Google do app>
           Atendimento: faz a licença paga por um e-mail valer para outra conta Google. Só os
           hashes vão para config/links.json. Com --remove no lugar de --account-email, desfaz.
@@ -919,7 +1080,7 @@ Comandos:
           Pago, como dizem os termos de uso. Os que já estão assim não mudam.
 
 Variáveis de ambiente: LICENSE_PRIVATE_KEY (issue, publish, sync, check-key) e MP_ACCESS_TOKEN
-(sync, affiliate-add, commissions, plans-create, plans-payments). O link e o revoke não usam
-segredo nenhum.
+(sync, affiliate-add, commissions, plans-create, plans-payments). O list, o link e o revoke não
+usam segredo nenhum.
 Os comandos que assinam recusam uma chave privada que não forme par com a chave pública do app.
 `;

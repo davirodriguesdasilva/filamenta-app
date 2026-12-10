@@ -14,6 +14,7 @@ import {
   issue,
   keygen,
   link,
+  list,
   parseArgs,
   plansCreate,
   plansPayments,
@@ -65,6 +66,9 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     case 'revoke':
       revoke(ctx, flags);
+      return 0;
+    case 'list':
+      list(ctx, flags);
       return 0;
     case 'link':
       link(ctx, flags);

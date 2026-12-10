@@ -257,6 +257,12 @@ node dist/cli.js issue --email cliente@example.com --plan farm --days 365
 # Conferir um token (com --email, confere também se ele é desse cliente)
 node dist/cli.js verify <token> --email cliente@example.com
 
+# Ver as licenças publicadas: plano, origem, datas e situação de cada uma
+node dist/cli.js list
+
+# Só a licença de um cliente
+node dist/cli.js list --email cliente@example.com
+
 # Fraude ou descumprimento dos termos: revogar a licença publicada para o e-mail
 # (ou pelo identificador que aparece no verify, com --license-id <id>)
 node dist/cli.js revoke --email cliente@example.com
@@ -266,6 +272,8 @@ node dist/cli.js check-key
 ```
 
 Depois de `publish`, `revoke` ou `link`, faça commit e push: o Pages publica em seguida e o app enxerga a mudança na próxima consulta.
+
+O `list` lê a pasta `licenses/` e confere cada arquivo como o app confere, sem usar segredo nenhum. Para cada licença, mostra o plano, a origem (`assinatura` nas do Mercado Pago; nas emitidas à mão, o que foi passado em `--source`), as datas e a situação: válida, vencida, revogada ou inválida, que é o arquivo que o app nunca aceitaria. Nas de assinatura, o que interessa é o "pago até": o token é curto e a sincronização o renova. A lista não diz de quem é cada licença, porque os arquivos só trazem o hash do e-mail: para as cortesias, guarde fora do repositório uma anotação com nome, e-mail, plano e vencimento. Com `--email`, mostra só a licença daquele e-mail. Quem está pagando aparece no painel do Mercado Pago.
 
 Estorno e contestação não precisam de `revoke`: a sincronização vê o pagamento devolvido e encerra a licença sozinha. A revogação à mão é definitiva para aquele e-mail. Para devolver o acesso depois, publique uma licença nova com `publish`.
 
