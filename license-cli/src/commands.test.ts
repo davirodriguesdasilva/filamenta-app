@@ -471,10 +471,30 @@ describe('list', () => {
   }
 
   const row = (hash: string): string => lines.find((line) => line.includes(hash.slice(0, 12))) ?? '';
+  const summary = (): string[] => lines.filter((line) => /^(válidas|vencidas|revogadas|inválidas):/.test(line));
 
   it('sem nenhum arquivo, diz que não há licença publicada', () => {
     expect(list(context())).toEqual([]);
-    expect(lines).toEqual(['Nenhuma licença publicada em licenses/.']);
+    expect(lines).toEqual(['Nenhuma licença publicada em licenses/.', expect.stringContaining('git pull')]);
+  });
+
+  it('lembra que a pasta local pode estar atrasada, menos no GitHub Actions', () => {
+    const actions = { env: { GITHUB_ACTIONS: 'true' } };
+
+    // As licenças de assinatura são gravadas no GitHub: sem "git pull", faltam ou parecem vencidas.
+    list(context(actions));
+    list(context(actions), { email: 'ninguem@example.com' });
+    expect(lines).toEqual(['Nenhuma licença publicada em licenses/.', 'Nenhuma licença publicada para n***@example.com.']);
+
+    publishSubscription('assinante@example.com');
+    lines = [];
+    list(context(actions));
+    expect(output()).not.toContain('git pull');
+    expect(lines.at(-1)).toBe('inválidas: 0');
+
+    lines = [];
+    list(context());
+    expect(lines.slice(-2)).toEqual(['', expect.stringContaining('Rode "git pull" antes')]);
   });
 
   it('mostra plano, origem, datas e situação de cada licença, sem nenhum e-mail', () => {
@@ -508,7 +528,7 @@ describe('list', () => {
     );
     expect(row(expired)).toMatch(/\s+pro\s+manual\s+01\/10\/2026\s+31\/10\/2026\s+-\s+vencida$/);
     expect(row(revoked)).toMatch(/\s+pro\s+manual\s+07\/12\/2026\s+06\/01\/2027\s+-\s+revogada$/);
-    expect(lines.slice(-4)).toEqual([
+    expect(summary()).toEqual([
       'válidas:   2 (assinatura: 1, cortesia: 1)',
       'vencidas:  1',
       'revogadas: 1',
@@ -544,7 +564,7 @@ describe('list', () => {
 
     expect(row(lastDay)).toMatch(/válida, vence em até 1 dia$/);
     expect(row(twoDays)).toMatch(/válida, faltam 2 dias$/);
-    expect(lines.at(-4)).toBe('válidas:   2 (manual: 2)');
+    expect(summary()[0]).toBe('válidas:   2 (manual: 2)');
   });
 
   it('aponta o arquivo que o app nunca aceitaria: ilegível, de outra chave ou de outro e-mail', () => {
@@ -571,7 +591,7 @@ describe('list', () => {
     expect(row(unreadable)).toMatch(/…(\s+-){5}\s+inválida \(arquivo ilegível\)$/);
     // A assinatura confere, então os dados aparecem; o que não confere é o nome do arquivo.
     expect(row(misplaced)).toMatch(/\s+farm\s+manual\s+07\/12\/2026\s+06\/01\/2027\s+-\s+inválida \(token de outro e-mail\)$/);
-    expect(lines.slice(-4)).toEqual(['válidas:   0', 'vencidas:  0', 'revogadas: 0', 'inválidas: 3']);
+    expect(summary()).toEqual(['válidas:   0', 'vencidas:  0', 'revogadas: 0', 'inválidas: 3']);
   });
 
   it('com --email, mostra só a licença desse e-mail, sem mostrá-lo inteiro', () => {
@@ -599,7 +619,7 @@ describe('list', () => {
 
     lines = [];
     expect(list(context(), { email: 'ninguem@example.com' })).toEqual([]);
-    expect(lines).toEqual(['Nenhuma licença publicada para n***@example.com.']);
+    expect(lines).toEqual(['Nenhuma licença publicada para n***@example.com.', expect.stringContaining('git pull')]);
   });
 
   it('valida as opções e não precisa de segredo nenhum', () => {

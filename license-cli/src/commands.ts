@@ -430,6 +430,12 @@ export type PublishedLicense =
 /** Ordem em que a lista mostra as situações: o que vale primeiro. */
 const STATE_ORDER: ReadonlyArray<PublishedLicense['state']> = ['valid', 'expired', 'revoked', 'invalid'];
 const LIST_HEADER = ['arquivo', 'plano', 'origem', 'emitida', 'vale até', 'pago até', 'situação'];
+/**
+ * As licenças de assinatura são gravadas pela sincronização, no GitHub. Numa pasta que não foi
+ * atualizada, elas faltam ou aparecem vencidas, mesmo com a renovação já publicada.
+ */
+const LIST_LOCAL_NOTE =
+  'A lista vem da pasta licenses/ deste computador. Rode "git pull" antes, para trazer o que a sincronização publicou.';
 const DAY_MS = 86_400_000;
 
 /** "2027-12-10T03:00:00.000Z" → "10/12/2027", no horário de Brasília. */
@@ -534,6 +540,8 @@ function listSummary(licenses: ReadonlyArray<PublishedLicense>): string[] {
 export function list(ctx: CommandContext, flags: Flags = {}): PublishedLicense[] {
   const publicKey = publicKeyFor(ctx);
   const revoked = new Set(ctx.store.readRevoked());
+  // No GitHub Actions a pasta acabou de ser baixada: o lembrete só serve fora de lá.
+  const note = ctx.env['GITHUB_ACTIONS'] ? [] : [LIST_LOCAL_NOTE];
   let hashes = ctx.store.hashes();
   const single = 'email' in flags;
   if (single) {
@@ -542,12 +550,14 @@ export function list(ctx: CommandContext, flags: Flags = {}): PublishedLicense[]
     const hash = ctx.links.read()[own] ?? own;
     if (!hashes.includes(hash)) {
       ctx.out(`Nenhuma licença publicada para ${maskEmail(email)}.`);
+      for (const line of note) ctx.out(line);
       return [];
     }
     hashes = [hash];
     ctx.out(`Licença publicada para ${maskEmail(email)}${hash === own ? '' : ', pela conta vinculada'}:`);
   } else if (hashes.length === 0) {
     ctx.out('Nenhuma licença publicada em licenses/.');
+    for (const line of note) ctx.out(line);
     return [];
   } else {
     ctx.out(`Licenças publicadas: ${hashes.length}`);
@@ -571,6 +581,10 @@ export function list(ctx: CommandContext, flags: Flags = {}): PublishedLicense[]
   if (!single) {
     ctx.out('');
     for (const line of listSummary(licenses)) ctx.out(line);
+  }
+  for (const line of note) {
+    ctx.out('');
+    ctx.out(line);
   }
   return licenses;
 }
