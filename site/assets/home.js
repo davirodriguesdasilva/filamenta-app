@@ -10,48 +10,83 @@ function formatSize(bytes) {
   return `${Math.round(bytes / (1024 * 1024))} MB`;
 }
 
+/** O instalador de uma versão publicada, ou null quando os dados não servem. */
+function installerOf(release, repo) {
+  const assets = Array.isArray(release?.assets) ? release.assets : [];
+  const installer = assets.find(
+    (asset) => typeof asset?.name === 'string' && asset.name.toLowerCase().endsWith('.exe'),
+  );
+  if (!installer || typeof installer.browser_download_url !== 'string') return null;
+  // Só aceita endereço do próprio repositório de versões.
+  if (!installer.browser_download_url.startsWith(`https://github.com/${repo}/releases/download/`)) return null;
+  return {
+    url: installer.browser_download_url,
+    name: installer.name,
+    size: installer.size,
+    version: typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/, '') : '',
+  };
+}
+
 /**
- * Aponta o botão direto para o instalador da versão mais recente. Sem resposta do GitHub,
- * o botão continua levando para a página de versões.
+ * Aponta o botão direto para o instalador da versão mais recente, que a página procura em dois
+ * lugares ao mesmo tempo:
+ *   - data/release.json, gravado junto com o site a cada publicação. Responde sempre.
+ *   - a API do GitHub, que diz o que vale neste instante, mas só aceita 60 consultas por hora
+ *     de cada endereço IP, e muita rede divide um endereço entre os clientes.
+ * Quando a API responde, vale o que ela diz. Sem ela, vale o arquivo. Sem nenhum dos dois, o
+ * botão continua levando para a página da versão mais recente no GitHub.
  */
 async function setupDownload(site) {
   const repo = `${site.githubOwner}/${site.publicRepo}`;
   const button = byId('baixar');
   const info = byId('baixar-info');
+  const fileName = byId('arquivo-nome');
+  const genericFileName = fileName.textContent;
   button.href = `https://github.com/${repo}/releases/latest`;
   byId('link-releases').href = `https://github.com/${repo}/releases`;
   byId('link-releases').textContent = `github.com/${repo}`;
 
-  let response;
-  try {
-    response = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+  const show = (installer) => {
+    button.href = installer.url;
+    fileName.textContent = installer.name;
+    const parts = ['Windows 10 ou 11, 64 bits'];
+    if (installer.version) parts.push(`versão ${installer.version}`);
+    if (Number.isFinite(installer.size)) parts.push(formatSize(installer.size));
+    info.textContent = `${parts.join(' · ')}. Grátis para começar.`;
+  };
+
+  // Depois que a API responde, o arquivo não muda mais nada, mesmo que chegue por último.
+  let answeredByApi = false;
+
+  const fromFile = async () => {
+    const response = await fetch('data/release.json', { cache: 'no-cache' });
+    if (!response.ok) return;
+    const installer = installerOf(await response.json(), repo);
+    if (installer && !answeredByApi) show(installer);
+  };
+
+  const fromApi = async () => {
+    const response = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
       headers: { Accept: 'application/vnd.github+json' },
     });
-  } catch {
-    return;
-  }
-  if (response.status === 404) {
-    button.setAttribute('aria-disabled', 'true');
-    button.removeAttribute('href');
-    info.textContent = 'A primeira versão ainda não foi publicada. Volte em breve.';
-    return;
-  }
-  if (!response.ok) return;
-  const release = await response.json();
-  const assets = Array.isArray(release.assets) ? release.assets : [];
-  const installer = assets.find((asset) => typeof asset.name === 'string' && asset.name.toLowerCase().endsWith('.exe'));
-  const expected = `https://github.com/${repo}/releases/download/`;
-  if (!installer || typeof installer.browser_download_url !== 'string') return;
-  // Só aceita endereço do próprio repositório de versões.
-  if (!installer.browser_download_url.startsWith(expected)) return;
+    if (response.status === 404) {
+      // Nenhuma versão final publicada, nem que o arquivo ainda diga o contrário.
+      answeredByApi = true;
+      button.setAttribute('aria-disabled', 'true');
+      button.removeAttribute('href');
+      fileName.textContent = genericFileName;
+      info.textContent = 'A primeira versão ainda não foi publicada. Volte em breve.';
+      return;
+    }
+    if (!response.ok) return;
+    const installer = installerOf(await response.json(), repo);
+    if (!installer) return;
+    answeredByApi = true;
+    show(installer);
+  };
 
-  button.href = installer.browser_download_url;
-  byId('arquivo-nome').textContent = installer.name;
-  const version = typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/, '') : '';
-  const parts = ['Windows 10 ou 11, 64 bits'];
-  if (version) parts.push(`versão ${version}`);
-  if (Number.isFinite(installer.size)) parts.push(formatSize(installer.size));
-  info.textContent = `${parts.join(' · ')}. Grátis para começar.`;
+  // Uma consulta que falha não atrapalha a outra.
+  await Promise.allSettled([fromFile(), fromApi()]);
 }
 
 /* ---------- Planos ---------- */

@@ -3,6 +3,10 @@ name: Site
 # Publica no GitHub Pages:
 #   site/      → raiz do site (download e calculadora)
 #   licenses/  → /licenses/ (arquivos de licença que o app consulta)
+# e grava data/release.json, com a versão mais recente do app, que o botão de download lê.
+#
+# Roda a cada push que mexe no site ou nas licenças, quando o workflow de licenças chama, quando
+# uma versão do app é publicada ou editada (o workflow "Versão publicada" inicia este) e à mão.
 
 on:
   push:
@@ -10,6 +14,7 @@ on:
     paths:
       - 'site/**'
       - 'licenses/**'
+      - 'scripts/latest-release.mjs'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
   workflow_call:
@@ -46,7 +51,27 @@ jobs:
           cp licenses/*.json _site/licenses/
           touch _site/.nojekyll
 
-      - uses: actions/configure-pages@v6
+      - id: pages
+        uses: actions/configure-pages@v6
+
+      # O botão de download lê a versão mais recente deste arquivo, no próprio site: a API
+      # pública do GitHub só aceita 60 consultas por hora de cada endereço IP, e quem divide o
+      # endereço com muita gente ficava sem o link direto do instalador. Este passo nunca segura
+      # a publicação, porque as licenças dos assinantes saem por aqui: sem resposta da API, o
+      # script repete a cópia que já está no ar (SITE_URL) ou deixa o site sem o arquivo.
+      - name: Versão mais recente do app
+        id: versao
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SITE_URL: ${{ steps.pages.outputs.base_url }}
+        run: node scripts/latest-release.mjs _site/data/release.json
+
+      - name: Avisar que o arquivo de versão não saiu
+        if: steps.versao.outcome == 'failure'
+        run: |
+          rm -f _site/data/release.json
+          echo "::warning::O arquivo de versão do site não foi gerado. O botão de download depende da API do GitHub até a próxima publicação."
 
       # Um nome por tentativa: ao reexecutar uma falha (Re-run failed jobs), o artefato da
       # tentativa anterior continua na execução, e o deploy-pages recusa dois com o mesmo nome.

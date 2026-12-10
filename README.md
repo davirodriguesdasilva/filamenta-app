@@ -12,8 +12,8 @@ Este repositório é a parte pública do projeto. O código do app fica em outro
 | `licenses/` | Um arquivo `<hash>.json` por assinante e o `revoked.json`. Publicada em `/licenses/`, é o que o app consulta. |
 | `license-cli/` | Ferramenta de linha de comando que emite, confere, publica, revoga, vincula e sincroniza licenças. |
 | `config/` | Cópia da configuração pública do app (planos, IDs dos planos no Mercado Pago, chave **pública** das licenças), a lista de afiliados e os vínculos de e-mail feitos pelo atendimento, só em hashes. |
-| `.github/workflows/` | `licenses.yml` (sincronização das licenças), `pages.yml` (publicação) e `ci.yml` (testes). |
-| `scripts/` | `disparo-licencas.gs`, que inicia a sincronização a cada 30 minutos pelo Google Apps Script, e `serve-site.mjs`, para ver o site no computador. |
+| `.github/workflows/` | `licenses.yml` (sincronização das licenças), `pages.yml` (publicação), `release-published.yml` (publica o site de novo quando uma versão do app sai ou é editada) e `ci.yml` (testes). |
+| `scripts/` | `disparo-licencas.gs`, que inicia a sincronização a cada 30 minutos pelo Google Apps Script; `latest-release.mjs`, que grava no site os dados da versão mais recente do app; e `serve-site.mjs`, para ver o site no computador. |
 | Releases | Instaladores e arquivos de atualização automática, publicados pelo repositório do app. |
 
 ## Como as licenças funcionam
@@ -137,6 +137,17 @@ Se algo não bater, o ajuste fica todo em `license-cli/src/mercadopago.ts`.
 ### 6. Ligar o GitHub Pages
 
 Em _Settings → Pages_, escolha **GitHub Actions** como origem. O `pages.yml` publica `site/` na raiz e `licenses/` em `/licenses/`.
+
+## Botão de download
+
+O botão da página inicial precisa saber qual é a versão mais recente do app. A página procura em dois lugares ao mesmo tempo:
+
+- **`data/release.json`, no próprio site.** O workflow **Site** grava esse arquivo a cada publicação (`scripts/latest-release.mjs`), com a versão, o nome, o tamanho e o endereço do instalador. Responde sempre.
+- **A API pública do GitHub.** Diz o que vale naquele instante, mas só aceita 60 consultas por hora de cada endereço IP, e muita rede divide um endereço entre os clientes: nelas, a consulta é recusada.
+
+Quando a API responde, vale o que ela diz. Sem ela, vale o arquivo. Sem nenhum dos dois, o botão leva para a página da versão mais recente no GitHub, e a pessoa precisa achar o instalador lá. Pré-lançamentos (versões beta) nunca aparecem no botão.
+
+O arquivo acompanha as versões sozinho: quando uma versão é publicada, editada ou apagada em Releases, o workflow **Versão publicada** inicia o **Site** de novo. Esse disparo pelo evento de release ainda não foi observado: confira em _Actions_ na primeira versão publicada depois de 09/12/2026. Para refazer à mão, rode _Actions → Site → Run workflow_. O passo que grava o arquivo nunca segura a publicação, porque as licenças saem pelo mesmo workflow: se a API não responder ali, ele repete a cópia que já está no ar e deixa um aviso amarelo na execução.
 
 ## Rotina automática
 
@@ -271,6 +282,13 @@ Para ver o site como ele é publicado:
 
 ```powershell
 node scripts/serve-site.mjs
+```
+
+O arquivo de versão do [botão de download](#botão-de-download) não fica no repositório. Sem ele, a página do seu computador usa só a API do GitHub. Para ver o botão como no site publicado, grave o arquivo antes (o Git o ignora). Sem token, a consulta do script também conta no limite da API: se ela recusar, ele avisa e não grava nada.
+
+```powershell
+$env:GITHUB_REPOSITORY = "davirodriguesdasilva/filamenta-app"
+node scripts/latest-release.mjs site/data/release.json
 ```
 
 Arquivos gerados a partir do repositório do app (não edite aqui): `config/app.json`, `config/plans.json`, `license-cli/src/vendor/license-format.ts`, `site/data/site.json`, `site/assets/cost-engine.js` e `site/assets/icone.svg`. A calculadora do site usa o mesmo motor de custo do app.

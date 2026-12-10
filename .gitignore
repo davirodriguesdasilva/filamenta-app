@@ -4,6 +4,10 @@ license-cli/dist/
 license-cli/coverage/
 _site/
 
+# Dados da versão mais recente do app: o workflow Site grava a cada publicação
+# (scripts/latest-release.mjs). Uma cópia no repositório ficaria velha.
+site/data/release.json
+
 # Chaves e segredos: nunca neste repositório (ele é público)
 *.pem
 *.key

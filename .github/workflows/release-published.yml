@@ -1,0 +1,36 @@
+name: Versão publicada
+
+# O botão de download do site lê a versão mais recente do app em data/release.json, que o
+# workflow "Site" grava a cada publicação. Quando uma versão é publicada, editada (por exemplo,
+# marcada como pré-lançamento para tirar do ar uma versão com defeito) ou apagada em Releases,
+# este workflow manda publicar o site de novo, para o arquivo acompanhar.
+#
+# Ele não publica daqui: o evento de release roda na tag, e o ambiente do Pages só aceita o ramo
+# principal. Por isso só inicia o "Site" no main. Pré-lançamentos também passam por aqui e não
+# mudam nada no site, porque a consulta da versão mais recente os ignora. À mão, serve para
+# conferir que este workflow consegue iniciar o "Site".
+
+on:
+  release:
+    types: [published, unpublished, edited, deleted, prereleased, released]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: versao-publicada
+  cancel-in-progress: false
+
+jobs:
+  site:
+    name: Publicar o site de novo
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # iniciar o workflow Site
+    steps:
+      - name: Iniciar o workflow Site no ramo principal
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh workflow run pages.yml --repo "$REPO" --ref main
