@@ -147,7 +147,7 @@ O botão da página inicial precisa saber qual é a versão mais recente do app.
 
 Quando a API responde, vale o que ela diz. Sem ela, vale o arquivo. Sem nenhum dos dois, o botão leva para a página da versão mais recente no GitHub, e a pessoa precisa achar o instalador lá. Pré-lançamentos (versões beta) nunca aparecem no botão.
 
-O arquivo acompanha as versões sozinho: quando uma versão é publicada, editada ou apagada em Releases, o workflow **Versão publicada** inicia o **Site** de novo. Esse disparo pelo evento de release ainda não foi observado: confira em _Actions_ na primeira versão publicada depois de 09/12/2026. Para refazer à mão, rode _Actions → Site → Run workflow_. O passo que grava o arquivo nunca segura a publicação, porque as licenças saem pelo mesmo workflow: se a API não responder ali, ele repete a cópia que já está no ar e deixa um aviso amarelo na execução.
+O arquivo acompanha as versões sozinho: quando uma versão é publicada, editada ou apagada em Releases, o workflow **Versão publicada** inicia o **Site** de novo. Esse disparo pelo evento de release foi visto em 09 e 10/12/2026, nas publicações da `v0.1.1`, da `v0.1.2-beta.1` e da `v0.1.2`: nas duas versões finais, o site passou a entregar a versão nova cerca de um minuto depois; no pré-lançamento, manteve a versão anterior, como deve. A edição e a exclusão de uma versão ainda não foram vistas. Para refazer à mão, rode _Actions → Site → Run workflow_. O passo que grava o arquivo nunca segura a publicação, porque as licenças saem pelo mesmo workflow: se a API não responder ali, ele repete a cópia que já está no ar e deixa um aviso amarelo na execução.
 
 ## Rotina automática
 
